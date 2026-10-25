@@ -8,9 +8,30 @@
 //!   `unminimize()`，再 `show()` + `set_focus()` 立即唤回；
 //! - 后台提示文案遵循 macOS 顶部菜单栏约定，不再出现「点击右下角托盘图标」。
 
-use mctier_platform::{Autostart, CloseAction, Notifier, PathRules, WindowPolicy};
+use mctier_platform::{Autostart, Notifier, PathRules, WindowPolicy};
 use std::path::Path;
-use tauri::{AppHandle, WebviewWindow};
+use tauri::{ActivationPolicy, AppHandle, Manager, WebviewWindow};
+
+/// 隐藏到菜单栏之后应用的激活策略。
+///
+/// `Accessory` 会把 Dock 图标和 Cmd+Tab 条目一起收掉，只留顶部菜单栏图标。
+/// 这是 macOS 菜单栏应用的惯例；以前一直保持 `Regular`，用户点了关闭之后
+/// **Dock 里还挂着一个图标、进程也还在**，看起来就是「没退出」。
+fn background_activation() -> ActivationPolicy {
+    ActivationPolicy::Accessory
+}
+
+/// 窗口重新出现时的激活策略（回到普通 app：Dock 图标、应用菜单恢复）。
+fn foreground_activation() -> ActivationPolicy {
+    ActivationPolicy::Regular
+}
+
+fn set_activation(app: &AppHandle, policy: ActivationPolicy, context: &str) {
+    if let Err(error) = app.set_activation_policy(policy) {
+        // 切换失败不是致命错误：窗口隐藏/恢复本身已经完成，只是 Dock 图标多留一会儿。
+        log::warn!("{context}：切换激活策略失败: {error}");
+    }
+}
 
 /// macOS 原生窗口生命周期策略。
 #[derive(Debug, Default, Clone, Copy)]
@@ -24,7 +45,11 @@ impl WindowPolicy for MacOsWindowPolicy {
     fn hide_to_background(&self, window: &WebviewWindow, source: &str) -> Result<bool, String> {
         let was_visible = window.is_visible().unwrap_or(false);
         let was_minimized = window.is_minimized().unwrap_or(false);
-        if !was_visible && !was_minimized && source != "关闭按钮" {
+        // 关闭按钮的路径会先 `hide()` 再判断（让点红点立刻有反应），所以这里不能只看
+        // `is_visible`：那个窗口是我们刚隐藏的，对用户而言「刚刚还开着」，仍然要给出
+        // 后台运行提示并把 Dock 图标收掉。
+        let closing = source == "关闭按钮";
+        if !was_visible && !was_minimized && !closing {
             log::info!("{source}：MCTier 已处于菜单栏后台，跳过重复隐藏");
             return Ok(false);
         }
@@ -32,11 +57,16 @@ impl WindowPolicy for MacOsWindowPolicy {
         window
             .hide()
             .map_err(|e| format!("{source} 隐藏主窗口到菜单栏失败: {e}"))?;
+        // 隐藏之后收掉 Dock 图标：否则「关闭了但图标还在」会被合理理解成「没退出」。
+        set_activation(window.app_handle(), background_activation(), source);
         log::info!("{source}：MCTier 已隐藏到 macOS 菜单栏");
-        Ok(was_visible)
+        Ok(was_visible || closing)
     }
 
     fn restore(&self, window: &WebviewWindow) -> Result<(), String> {
+        // 顺序很重要：先回到 Regular 再显示窗口，否则窗口会以没有 Dock 图标的
+        // 辅助应用身份出现，菜单栏（文件/编辑/窗口…）也会缺失。
+        set_activation(window.app_handle(), foreground_activation(), "恢复窗口");
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
         }
@@ -56,7 +86,7 @@ impl Notifier for MacOsNotifier {
     fn default_background_notice(&self) -> (&'static str, &'static str) {
         (
             "MCTier 正在后台运行",
-            "MCTier 已隐藏到顶部菜单栏。点击菜单栏图标、Dock 图标或按 {shortcut} 可恢复窗口。",
+            "MCTier 已隐藏到顶部菜单栏（Dock 图标已收起）。点击菜单栏图标或按 {shortcut} 可恢复窗口；再次打开 MCTier 也会直接唤回。",
         )
     }
 
@@ -118,6 +148,7 @@ pub const PATH_RULES: MacOsPathRules = MacOsPathRules;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mctier_platform::CloseAction;
 
     #[test]
     fn macos_defaults_to_hiding_on_close() {
@@ -149,5 +180,21 @@ mod tests {
         assert!(PATH_RULES.is_system_alias(Path::new("/etc/hosts")));
         assert!(PATH_RULES.is_system_alias(Path::new("/var/folders/x")));
         assert!(!PATH_RULES.is_system_alias(Path::new("/Users/example")));
+    }
+
+    /// 隐藏到菜单栏时必须切到 Accessory。
+    ///
+    /// 这条守的是「点了关闭，Dock 里还挂着图标、进程还在」这个真实反馈：
+    /// 只 `orderOut` 窗口、不改激活策略，App 仍然是带 Dock 图标的普通应用，
+    /// 用户合理判断成「没退出」。恢复时必须切回 Regular，否则主窗口重新出现后
+    /// 没有 Dock 图标和应用菜单。
+    #[test]
+    fn hiding_moves_the_app_out_of_the_dock_and_restoring_brings_it_back() {
+        // `ActivationPolicy` 没实现 PartialEq/Debug，用 matches! 断言即可。
+        assert!(matches!(
+            background_activation(),
+            ActivationPolicy::Accessory
+        ));
+        assert!(matches!(foreground_activation(), ActivationPolicy::Regular));
     }
 }

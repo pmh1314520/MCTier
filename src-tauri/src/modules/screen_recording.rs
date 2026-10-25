@@ -152,9 +152,14 @@ mod tests {
         assert!(!partial.exists());
     }
 }
+/// 是否有录像正在写入（退出流程用它判断还要不要等前端落盘）。
+pub fn is_active() -> bool {
+    output().lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 pub fn finish_before_exit(app: &tauri::AppHandle) -> bool {
     use tauri::{Emitter, Manager};
-    if output().lock().unwrap_or_else(|e| e.into_inner()).is_none() { return false; }
+    if !is_active() { return false; }
     if let Some(window) = app.get_webview_window("main") { let _ = window.show(); }
     let _ = app.emit("screen-recording-exit", ());
     true

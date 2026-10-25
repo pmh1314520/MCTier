@@ -375,8 +375,12 @@ mod tests {
 
     /// begin/end 由 active 边沿驱动：重复 true/false 不应重复申请或泄漏 token。
     /// beginActivity 无需系统授权，可以直接跑。
+    ///
+    /// 这条会连带驱动 `macos_power` 的防休眠断言，两者共用进程级单例状态，
+    /// 因此与那边的同类测试串行（否则会随机互踩，断言拿到对方留下的 ID/token）。
     #[test]
     fn realtime_activity_toggles_are_edge_driven() {
+        let _guard = crate::modules::macos_power::exclusive_test_lock();
         set_realtime_activity(true);
         set_realtime_activity(true);
         set_realtime_activity(false);

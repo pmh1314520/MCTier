@@ -456,6 +456,11 @@ mod tests {
 
     #[tokio::test]
     async fn queued_microphone_toggles_do_not_lose_updates() {
+        // `toggle_mic` 会驱动 macOS 的「实时会话」状态（App Nap 豁免 + 防休眠断言），
+        // 那是一套进程级单例。与 macos_power / macos_platform 里断言同一套状态的测试
+        // 必须串行，否则并行跑会互相把对方的 active 边沿翻掉，出现随机失败。
+        #[cfg(target_os = "macos")]
+        let _activity_guard = crate::modules::macos_power::exclusive_test_lock();
         let core = isolated_core();
         let voice = core.get_voice_service();
         let voice_guard = voice.lock().await;

@@ -108,3 +108,7 @@ pub mod macos_menu;
 pub mod macos_power;
 
 pub mod screen_recording;
+
+// 统一退出管线：所有「结束 MCTier」的入口都汇到这里（限时清理 + 硬截止兜底）。
+// 详见模块文档：为什么 macOS 的 Cmd+Q 必须单独处理、为什么不能直接 app.exit()。
+pub mod shutdown;

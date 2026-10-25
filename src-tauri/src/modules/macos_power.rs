@@ -88,13 +88,26 @@ pub fn set_prevent_sleep(active: bool) {
 }
 
 #[cfg(test)]
+pub(crate) fn exclusive_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// 创建/释放由 active 边沿驱动：重复 true/false 不应重复申请或泄漏断言 ID。
     /// IOPMAssertion 创建无需特殊权限，可在测试里真实跑一遍。
+    ///
+    /// 断言状态是进程级单例，`macos_platform` 里驱动同一套状态的边沿测试必须
+    /// 与本测试串行——否则一方 `set_prevent_sleep(false)` 会把另一方刚申请的断言释放掉，
+    /// 结果是随机失败（ID 断言拿到别的测试留下的值）。
     #[test]
     fn prevent_sleep_toggles_are_edge_driven() {
+        let _guard = exclusive_test_lock();
         set_prevent_sleep(true);
         set_prevent_sleep(true);
         set_prevent_sleep(false);

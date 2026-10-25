@@ -276,11 +276,12 @@ function MainWindowApp() {
           showText: tl('显示 MCTier', 'Show MCTier'),
           exitText: tl('退出 MCTier', 'Exit MCTier'),
           notificationTitle: tl('MCTier 正在后台运行', 'MCTier is running in the background'),
-          // macOS 的托盘在菜单栏，窗口隐藏后 Dock 图标同样能唤回，文案按平台区分。
+          // macOS 的托盘在菜单栏。隐藏后应用会切到「配件」形态，Dock 图标随之消失，
+          // 所以文案只提菜单栏图标 / 快捷键 / 重新打开。
           notificationBody: isMacOSPlatform
             ? tl(
-                'MCTier 已隐藏到菜单栏。点击菜单栏图标、Dock 图标或按 {shortcut} 可恢复窗口。',
-                'MCTier is hidden in the menu bar. Click the menu bar icon, the Dock icon, or press {shortcut} to restore it.'
+                'MCTier 已隐藏到菜单栏，Dock 图标已收起。点击菜单栏图标或按 {shortcut} 可恢复窗口，再次打开 MCTier 也会直接唤回。',
+                'MCTier is hidden in the menu bar and its Dock icon is gone. Click the menu bar icon, press {shortcut}, or open MCTier again to restore it.'
               )
             : tl(
                 'MCTier 已最小化到系统托盘。点击右下角托盘图标或按 {shortcut} 可恢复窗口。',

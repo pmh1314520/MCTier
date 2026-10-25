@@ -647,7 +647,8 @@ pub async fn restart_app_with_gpu_settings(
 
     // 延迟退出当前进程，确保新进程已启动
     tokio::time::sleep(tokio::time::Duration::from_millis(800)).await;
-    app.exit(0);
+    // 走统一退出管线：先把 macOS 常驻特权守护进程收掉，再结束当前进程。
+    crate::modules::shutdown::exit_for_restart(&app).await;
 
     Ok(())
 }

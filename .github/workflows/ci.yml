@@ -50,7 +50,7 @@ jobs:
         with:
           components: rustfmt
       - name: Check refactored Rust formatting
-        run: rustfmt --edition 2021 --check src-tauri/src/command_registry.rs src-tauri/src/modules/app_core.rs crates/mctier-core/src/error.rs crates/mctier-core/src/logs.rs src-tauri/src/modules/tauri_commands/logging.rs crates/mctier-platform/src/lib.rs crates/mctier-platform-macos/src/lib.rs crates/mctier-platform-windows/src/lib.rs crates/mctier-platform-linux/src/lib.rs
+        run: rustfmt --edition 2021 --check src-tauri/src/command_registry.rs src-tauri/src/modules/app_core.rs src-tauri/src/modules/shutdown.rs crates/mctier-core/src/error.rs crates/mctier-core/src/logs.rs src-tauri/src/modules/tauri_commands/logging.rs crates/mctier-platform/src/lib.rs crates/mctier-platform-macos/src/lib.rs crates/mctier-platform-windows/src/lib.rs crates/mctier-platform-linux/src/lib.rs
       - name: Check mctier-core and mctier-platform remain free of raw OS SDK imports
         shell: pwsh
         # 只检查真正的代码：注释里出现 crate 名字是说明性文字，不是依赖。

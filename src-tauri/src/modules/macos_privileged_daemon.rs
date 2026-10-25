@@ -192,7 +192,16 @@ while kill -0 "$APP_PID" 2>/dev/null; do
       stop)
         PIDFILE="$RUNTIME_ROOT/$C_TAG/pid"
         if [ -f "$PIDFILE" ]; then
-          kill -TERM "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null
+          PID="$(cat "$PIDFILE" 2>/dev/null)"
+          kill -TERM "$PID" 2>/dev/null
+          # 等它真的退出再删 pid 文件：app 侧以「pid 文件消失」作为 easytier 已退出的
+          # 证据，提前 rm 会骗过等待方，留下一个还没释放 utun 的 root 进程。
+          _n=0
+          while [ $_n -lt 50 ] && kill -0 "$PID" 2>/dev/null; do
+            sleep 0.1
+            _n=$((_n + 1))
+          done
+          kill -KILL "$PID" 2>/dev/null || true
           rm -f "$PIDFILE"
         fi
         ;;
@@ -416,20 +425,41 @@ pub async fn stop_session(tag: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 等待守护进程确实终止某会话。守护进程 kill 成功后会 rm 掉 pid 文件，
-/// 因此 pid 文件消失即视为已停止。超时返回 false，让调用方按失败处理。
-pub async fn confirm_session_stopped(tag: &str, timeout: std::time::Duration) -> bool {
-    let pidfile = {
-        let guard = DAEMON.lock().await;
-        match guard.as_ref() {
-            Some(daemon) => daemon.runtime_root.join(tag).join("pid"),
-            None => return true, // 守护进程都没了，无会话可停。
-        }
-    };
+/// 读取 pid 文件里的进程号。
+fn read_pid_file(path: &Path) -> Option<i32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// 进程是否还活着（`kill(pid, 0)` 只做存在性探测，不发送信号）。
+fn process_alive(pid: i32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let result = unsafe { libc::kill(pid, 0) };
+    if result == 0 {
+        return true;
+    }
+    // EPERM 说明进程存在但不属于我们（正常情况不会出现，保守按「活着」处理）。
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// 等待某个 pid 文件消失。守护进程 kill 成功后会 rm 掉 pid 文件，因此「pid 文件消失」
+/// 即视为该会话的 easytier-core 已退出。
+///
+/// 另外也把「pid 文件还在、但进程其实已经没了」当作已停止：easytier-core 自己退出
+/// （崩溃/被信号杀掉）时不会有人删这个文件，只看文件存在会白等满整个超时。
+async fn wait_pidfile_gone(pidfile: &Path, timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         if !pidfile.exists() {
             return true;
+        }
+        if let Some(pid) = read_pid_file(pidfile) {
+            if !process_alive(pid) {
+                // 进程已不在：顺手清掉过期 pid 文件，别让它误导下一次判断。
+                let _ = std::fs::remove_file(pidfile);
+                return true;
+            }
         }
         if std::time::Instant::now() >= deadline {
             return false;
@@ -438,36 +468,72 @@ pub async fn confirm_session_stopped(tag: &str, timeout: std::time::Duration) ->
     }
 }
 
+/// 等待守护进程确实终止某会话。超时返回 false，让调用方按失败处理。
+pub async fn confirm_session_stopped(tag: &str, timeout: std::time::Duration) -> bool {
+    let pidfile = {
+        let guard = DAEMON.lock().await;
+        match guard.as_ref() {
+            Some(daemon) => daemon.runtime_root.join(tag).join("pid"),
+            None => return true, // 守护进程都没了，无会话可停。
+        }
+    };
+    wait_pidfile_gone(&pidfile, timeout).await
+}
+
 /// 停止所有活动会话（不需要知道具体 tag）。供「取消连接」这类不持服务锁的路径使用。
 ///
 /// 直接扫描运行目录下所有会话子目录，逐个给守护进程发 stop 指令。
 pub async fn stop_all_sessions() -> usize {
-    let guard = DAEMON.lock().await;
-    let Some(daemon) = guard.as_ref() else {
-        return 0;
+    let (token, command_fifo, runtime_root, tags) = {
+        let guard = DAEMON.lock().await;
+        let Some(daemon) = guard.as_ref() else {
+            return 0;
+        };
+        let Ok(entries) = std::fs::read_dir(&daemon.runtime_root) else {
+            return 0;
+        };
+        let mut tags = Vec::new();
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(tag) = name.to_str() else { continue };
+            // 只停形如 mctier-* 的会话目录，别碰 command.fifo 等文件。
+            if !tag.starts_with("mctier-") {
+                continue;
+            }
+            tags.push(tag.to_string());
+        }
+        (
+            daemon.token.clone(),
+            daemon.command_fifo.clone(),
+            daemon.runtime_root.clone(),
+            tags,
+        )
+        // 锁在这里就放掉：下面的等待要花几秒，不能挡住 shutdown_daemon。
     };
-    let Ok(entries) = std::fs::read_dir(&daemon.runtime_root) else {
-        return 0;
-    };
+
     let mut stopped = 0;
-    for entry in entries.flatten() {
-        if !entry.path().is_dir() {
+    for tag in tags {
+        let line = format!("{token}\tstop\t{tag}\n");
+        if write_command(&command_fifo, &line).is_err() {
             continue;
         }
-        let name = entry.file_name();
-        let Some(tag) = name.to_str() else { continue };
-        // 只停形如 mctier-* 的会话目录，别碰 command.fifo 等文件。
-        if !tag.starts_with("mctier-") {
-            continue;
-        }
-        let line = format!("{}\tstop\t{}\n", daemon.token, tag);
-        if write_command(&daemon.command_fifo, &line).is_ok() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        // 必须等守护进程把 pid 文件删掉（= 真的 kill 成功）再删目录。
+        // 以前写完指令立刻 remove_dir_all：守护进程随后找不到 pid 文件，
+        // 于是**不会**去 kill easytier-core ——留下 root 孤儿进程一直占着
+        // 10.126.126.0/24 的路由。这正是「关掉软件后进程还在」的一个成因。
+        let pidfile = runtime_root.join(&tag).join("pid");
+        if wait_pidfile_gone(&pidfile, std::time::Duration::from_secs(3)).await {
+            let _ = std::fs::remove_dir_all(runtime_root.join(&tag));
             stopped += 1;
+        } else {
+            log::warn!("会话 {tag} 未在 3 秒内停止，保留会话目录供看门狗兜底");
         }
     }
     if stopped > 0 {
-        log::info!("已请求守护进程停止 {stopped} 个 macOS EasyTier 会话", );
+        log::info!("已请求守护进程停止 {stopped} 个 macOS EasyTier 会话");
     }
     stopped
 }
@@ -486,15 +552,63 @@ pub async fn shutdown_daemon() {
     }
 }
 
-/// 向命令 FIFO 写一行。阻塞式打开写端（守护进程常驻、读端始终存在，不会卡）。
+/// 打开命令 FIFO 的等待预算：守护进程读到 EOF 后会关闭再重开读端，中间有极短的
+/// 「没有读者」窗口，留出余量重试即可；再久就说明守护进程真的没了。
+const COMMAND_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(600);
+/// 重试间隔。
+const COMMAND_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// 向命令 FIFO 写一行。
 fn write_command(fifo: &Path, line: &str) -> Result<(), String> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(fifo)
-        .map_err(|e| format!("打开命令通道失败: {e}"))?;
+    let mut file = open_fifo_for_write(fifo)?;
     file.write_all(line.as_bytes())
         .map_err(|e| format!("写入命令通道失败: {e}"))?;
     file.flush().map_err(|e| format!("刷新命令通道失败: {e}"))
+}
+
+/// 以 **非阻塞** 方式打开 FIFO 写端，超过预算就报错，而不是永远挂住。
+///
+/// 这里以前用 `OpenOptions::open()`（阻塞式打开）。FIFO 写端在没有读者时会一直阻塞
+/// 在 `open()` 上：守护进程的读端读到 EOF 时会关闭再重新打开（那一瞬间没有读者），
+/// 而若守护进程已经退出/被杀，就再也不会有读者。更糟的是 `write_command` 全都在持有
+/// `DAEMON` 锁时调用——一旦卡住，退出流程和之后所有 daemon 操作一起僵死，
+/// 表现就是「点了退出，进程一直不退」。改为 `O_NONBLOCK` + 短重试。
+fn open_fifo_for_write(fifo: &Path) -> Result<std::fs::File, String> {
+    use std::os::fd::{FromRawFd, RawFd};
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let path = std::ffi::CString::new(fifo.as_os_str().as_bytes())
+        .map_err(|_| "命令通道路径包含非法字符".to_string())?;
+    let deadline = std::time::Instant::now() + COMMAND_OPEN_TIMEOUT;
+    loop {
+        let fd: RawFd = unsafe {
+            libc::open(
+                path.as_ptr(),
+                libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd >= 0 {
+            // 清掉 O_NONBLOCK：之后 write 恢复常规管道语义。一行命令远小于 64K
+            // 管道缓冲，不会真的阻塞。
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+                }
+            }
+            return Ok(unsafe { std::fs::File::from_raw_fd(fd) });
+        }
+        let error = std::io::Error::last_os_error();
+        // ENXIO：当前没有读者；EAGAIN/EINTR：暂时不可用，都值得重试。
+        let retryable = matches!(
+            error.raw_os_error(),
+            Some(libc::ENXIO) | Some(libc::EAGAIN) | Some(libc::EINTR)
+        );
+        if !retryable || std::time::Instant::now() >= deadline {
+            return Err(format!("打开命令通道失败: {error}"));
+        }
+        std::thread::sleep(COMMAND_OPEN_RETRY);
+    }
 }
 
 
@@ -558,5 +672,87 @@ mod tests {
                 "基础命令行 flag {flag} 必须在白名单内"
             );
         }
+    }
+
+    /// 在临时目录里建一个真实的 FIFO。
+    fn make_fifo(dir: &Path) -> PathBuf {
+        let path = dir.join("command.fifo");
+        let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "创建测试 FIFO 失败");
+        path
+    }
+
+    /// 没有读者时必须**快速报错**。
+    ///
+    /// 这条防的是历史实现里的阻塞式 `open()`：FIFO 写端没有读者时会永远挂在
+    /// `open()` 上，而 `write_command` 都是在持有 DAEMON 锁时调用的——一旦挂住，
+    /// 退出流程就永远走不到 `app.exit()`，表现就是「关掉了但进程一直在」。
+    #[test]
+    fn write_command_fails_fast_when_no_reader_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = make_fifo(dir.path());
+        let started = std::time::Instant::now();
+        let result = write_command(&fifo, "token\tquit\n");
+        let elapsed = started.elapsed();
+        assert!(result.is_err(), "没有读者时必须返回错误，而不是一直阻塞");
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "失败必须发生在等待预算内，实际耗时 {elapsed:?}"
+        );
+    }
+
+    /// 有读者时必须正常送达（守护进程常驻读端的情况）。
+    #[test]
+    fn write_command_reaches_a_listening_daemon() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = make_fifo(dir.path());
+        let reader_path = fifo.clone();
+        let reader = std::thread::spawn(move || {
+            let mut file = std::fs::File::open(&reader_path).unwrap();
+            let mut line = String::new();
+            file.read_to_string(&mut line).unwrap();
+            line
+        });
+        write_command(&fifo, "tok\tstop\tmctier-1\n").expect("有读者时写入必须成功");
+        assert_eq!(reader.join().unwrap(), "tok\tstop\tmctier-1\n");
+    }
+
+    /// pid 文件还在、但进程已经没了 —— 必须立刻判定为「已停止」。
+    ///
+    /// easytier-core 自己退出（崩溃/被信号杀掉）时没人会删 pid 文件。只看文件是否
+    /// 存在会白等满整个超时，退出流程因此每次多拖 8 秒，用户看到的就是「点了退出半天不动」。
+    #[tokio::test]
+    async fn stale_pidfile_of_a_dead_process_counts_as_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        // macOS 的 PID_MAX 远小于这个值，不可能存在。
+        std::fs::write(&pidfile, "999999\n").unwrap();
+        assert!(!process_alive(999_999));
+        let started = std::time::Instant::now();
+        assert!(
+            wait_pidfile_gone(&pidfile, std::time::Duration::from_secs(3)).await,
+            "进程已死必须判定为已停止"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "不能等满超时才返回，实际 {:?}",
+            started.elapsed()
+        );
+        assert!(!pidfile.exists(), "过期的 pid 文件应当顺手清掉");
+    }
+
+    /// 活着的进程必须继续等，不能把「还在跑」误判成「已停止」。
+    #[tokio::test]
+    async fn live_process_keeps_the_pidfile_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        std::fs::write(&pidfile, format!("{}\n", std::process::id())).unwrap();
+        assert!(process_alive(std::process::id() as i32));
+        assert!(
+            !wait_pidfile_gone(&pidfile, std::time::Duration::from_millis(300)).await,
+            "活着的进程不能被判定为已停止"
+        );
+        assert!(pidfile.exists());
     }
 }

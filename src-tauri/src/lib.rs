@@ -49,49 +49,13 @@ fn platform_notifier() -> &'static dyn mctier_platform::Notifier {
     }
 }
 
-/// 优雅退出进行中标志。
-///
-/// macOS 的 `Cmd+Q`、系统关机、`app.exit()` 都会发 `RunEvent::ExitRequested`。
-/// 我们要在真正退出前跑一次网络/录制清理（否则会留下 root 权限的孤儿 easytier-core
-/// 或没落盘的录像），但清理结束后自己调用的 `app.exit(0)` 会再发一次事件——
-/// 用这个标志区分「首次用户请求」与「清理完成后的自我退出」，避免无限循环。
-static SHUTDOWN_IN_PROGRESS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
 /// 优雅退出：先停录制/采集与网络会话，再真正退出进程。
 ///
-/// 托盘「退出」与其它主动退出入口共用它，确保不会出现「直接 exit() 把 root
-/// 权限的 easytier-core 丢成孤儿、或录像没落盘」的情况。幂等：清理期间重复点击
-/// 不会叠加多次关闭流程。
+/// 托盘「退出」与其他主动退出入口共用它。真正的实现在
+/// [`modules::shutdown`]：限时清理 + 独立线程硬截止，任何一步卡住都不会留下
+/// 「窗口没了但进程还在」的状态。这里只保留调用点，方便旧代码继续引用。
 fn graceful_exit(app: &tauri::AppHandle) {
-    use tauri::Manager;
-    // 录制未结束时先让前端收尾录像；它会在落盘后触发退出。
-    if crate::modules::screen_recording::finish_before_exit(app) {
-        return;
-    }
-    if SHUTDOWN_IN_PROGRESS.swap(true, std::sync::atomic::Ordering::AcqRel) {
-        return;
-    }
-    let ah = app.clone();
-    if let Some(state) = ah.try_state::<AppState>() {
-        let core = Arc::clone(&state.core);
-        tauri::async_runtime::spawn(async move {
-            if let Err(error) = core.lock().await.shutdown().await {
-                error!("退出前清理失败: {error}");
-            }
-            crate::modules::native_capture::stop_all();
-            crate::modules::native_microphone::stop_all();
-            // macOS：关闭常驻特权守护进程（终止其所有 root 子进程），不留孤儿。
-            #[cfg(target_os = "macos")]
-            crate::modules::macos_privileged_daemon::shutdown_daemon().await;
-            info!("清理完成，正式退出 MCTier");
-            ah.exit(0);
-        });
-    } else {
-        crate::modules::native_capture::stop_all();
-        crate::modules::native_microphone::stop_all();
-        ah.exit(0);
-    }
+    modules::shutdown::request_exit(app, "菜单/托盘退出");
 }
 
 /// 在应用启动时应用 GPU 设置
@@ -1265,6 +1229,9 @@ pub fn run() {
             info!("Tauri 应用设置完成");
             println!("🚀 [Setup] Tauri 应用设置开始");
             let app_handle = app.handle().clone();
+            // 系统终止信号（注销/关机、活动监视器的「退出」）接入统一退出管线，
+            // 否则这些路径只会被立刻杀掉，网络与 root 子进程只能事后收敛。
+            crate::modules::shutdown::install_signal_handler(&app_handle);
             crate::modules::quark_support::start();
 
             // Linux：必须显式打开 WebKitGTK 的 MediaStream 开关，否则页面里的
@@ -1517,22 +1484,12 @@ pub fn run() {
                             return;
                         }
 
-                        // 正常退出流程
-                        if crate::modules::screen_recording::finish_before_exit(&ah) { return; }
-                        if let Err(e) = core.lock().await.shutdown().await {
-                            error!("关闭错误: {}", e);
-                        }
-                        // macOS：关闭常驻特权守护进程，终止其所有 root 子进程。
-                        #[cfg(target_os = "macos")]
-                        crate::modules::macos_privileged_daemon::shutdown_daemon().await;
-                        if let Some(w) = ah.get_webview_window("main") {
-                            let _ = w.close();
-                        }
-                        ah.exit(0);
+                        // 正常退出流程：统一走退出管线（限时清理 + 硬截止兜底），
+                        // 这里不再自己拼清理步骤——那样会漏掉特权守护进程等资源。
+                        crate::modules::shutdown::request_exit(&ah, "关闭按钮");
                     });
                 } else {
-                    let _ = window.close();
-                    window.app_handle().exit(0);
+                    crate::modules::shutdown::force_exit(window.app_handle(), "缺少应用状态");
                 }
             }
         })
@@ -1558,40 +1515,22 @@ pub fn run() {
             restore_main_window(app_handle);
         }
 
-        // 统一退出清理：Cmd+Q（macOS 菜单的预置「退出」）、系统关机、以及任何
-        // 直接触发的退出都走这里。首次请求时先拦下，异步跑完网络/录制清理再真正退出；
-        // 清理完成后自己调用的 app.exit() 会带着标志再次进来，这次放行。
+        // 退出请求：拦下系统默认的「立刻退出」，改走限时清理管线。
+        // 注意 macOS 的 Cmd+Q / 应用菜单「退出 MCTier」**不会**发这个事件
+        // （tao 在 applicationWillTerminate 里直接销毁事件循环），那条路在下面的
+        // `RunEvent::Exit` 里补兜底清理。
         if let tauri::RunEvent::ExitRequested { code, api, .. } = &event {
-            // 程序化退出（code 为 Some，例如重启/自我退出）不拦截，直接放行。
-            if code.is_none()
-                && !SHUTDOWN_IN_PROGRESS.swap(true, std::sync::atomic::Ordering::AcqRel)
-            {
+            // 程序化退出（code 为 Some，例如清理完成后我们自己的 app.exit）不拦截。
+            if code.is_none() {
                 api.prevent_exit();
-                info!("收到退出请求，开始优雅清理网络与录制资源");
-                let ah = app_handle.clone();
-                // 录制未结束时先让前端把录像落盘，收到回执后再退出。
-                if crate::modules::screen_recording::finish_before_exit(&ah) {
-                    // finish_before_exit 已请求前端收尾；清理交给前端触发的后续退出，
-                    // 这里仅重置标志让下一次退出请求能继续走完整流程。
-                    SHUTDOWN_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-                } else if let Some(state) = ah.try_state::<AppState>() {
-                    let core = Arc::clone(&state.core);
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(error) = core.lock().await.shutdown().await {
-                            error!("退出前清理失败: {error}");
-                        }
-                        crate::modules::native_capture::stop_all();
-                        crate::modules::native_microphone::stop_all();
-                        // macOS：关闭常驻特权守护进程，终止其所有 root 子进程。
-                        #[cfg(target_os = "macos")]
-                        crate::modules::macos_privileged_daemon::shutdown_daemon().await;
-                        info!("清理完成，正式退出 MCTier");
-                        ah.exit(0);
-                    });
-                } else {
-                    ah.exit(0);
-                }
+                crate::modules::shutdown::request_exit(app_handle, "系统退出请求");
             }
+        }
+
+        // 事件循环结束（含 macOS Cmd+Q 这条不发 ExitRequested 的路径）：
+        // 如果清理管线还没跑过，这里同步补一次，避免漏掉网络/hosts/特权进程收尾。
+        if matches!(&event, tauri::RunEvent::Exit) {
+            crate::modules::shutdown::exit_blocking(app_handle);
         }
     });
     info!("MCTier 应用程序已关闭");

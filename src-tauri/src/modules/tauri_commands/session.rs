@@ -641,7 +641,7 @@ pub fn reset_microphone_permission(app: tauri::AppHandle) -> Result<(), String> 
             .creation_flags(0x08000000)
             .spawn()
             .map_err(|e| format!("重启 MCTier 失败: {}", e))?;
-        app.exit(0);
+        crate::modules::shutdown::force_exit(&app, "重启以重置麦克风权限");
         Ok(())
     }
     #[cfg(target_os = "macos")]
@@ -656,7 +656,7 @@ pub fn reset_microphone_permission(app: tauri::AppHandle) -> Result<(), String> 
             .arg("--reset-microphone-permission")
             .spawn()
             .map_err(|e| format!("重启 MCTier 失败: {}", e))?;
-        app.exit(0);
+        crate::modules::shutdown::force_exit(&app, "重启以重置麦克风权限");
         Ok(())
     }
 }
@@ -1006,47 +1006,17 @@ pub async fn save_window_position(
 
 /// 退出应用程序
 ///
+/// 所有退出细节（录像落盘、退大厅、停网络、清 hosts、回收特权守护进程、硬截止）
+/// 都在 [`crate::modules::shutdown`] 里统一处理；这里以前自己拼了一套「部分清理 +
+/// `app.exit(0)`」，既漏了原生采集与 macOS 特权守护进程，又没有超时兜底。
+///
 /// # 返回
-/// * `Ok(())` - 退出成功
+/// * `Ok(())` - 已排定退出
 /// * `Err(String)` - 错误信息
 #[tauri::command]
-pub async fn exit_app(state: State<'_, AppState>, app: tauri::AppHandle) -> Result<(), String> {
-    if crate::modules::screen_recording::finish_before_exit(&app) { return Ok(()); }
+pub async fn exit_app(app: tauri::AppHandle) -> Result<(), String> {
     log::info!("收到退出应用命令");
-
-    // 先清理资源
-    let core = state.core.lock().await;
-
-    // 如果在大厅中，先退出大厅
-    let lobby_manager = core.get_lobby_manager();
-    let lobby_mgr = lobby_manager.lock().await;
-    if lobby_mgr.get_current_lobby().is_some() {
-        drop(lobby_mgr);
-        let network_service = core.get_network_service();
-        let voice_service = core.get_voice_service();
-
-        // 清理语音服务
-        let voice_svc = voice_service.lock().await;
-        if let Err(e) = voice_svc.cleanup().await {
-            log::warn!("清理语音服务时发生错误: {}", e);
-        }
-        drop(voice_svc);
-
-        // 退出大厅
-        let mut lobby_mgr = lobby_manager.lock().await;
-        let network_svc = network_service.lock().await;
-        if let Err(e) = lobby_mgr.leave_lobby(&*network_svc).await {
-            log::warn!("退出大厅时发生错误: {}", e);
-        }
-    }
-
-    drop(core);
-
-    log::info!("资源清理完成，正在退出应用...");
-
-    // 退出应用
-    app.exit(0);
-
+    crate::modules::shutdown::exit_from_frontend(&app);
     Ok(())
 }
 
