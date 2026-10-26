@@ -11,13 +11,14 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Modal, Select, Button, Typography, Space, Progress, Switch, Slider, message } from 'antd';
+import { Modal, Select, Button, Typography, Space, Progress, Switch, Slider, Segmented, Tag, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
 import { audioDevices } from '../../services/voice/audioDevices';
 import { microphoneDevices, nativeMicrophoneLevel, openMicrophone, resumeAudioContext } from '../../services/voice/nativeMicrophone';
 import { microphoneLevelPercent, pcmRms } from '../../services/voice/microphoneLevel';
 import { macHeadphoneMode, setMacHeadphoneMode, macOutputIsSpeaker, macMicGain, setMacMicGain, MAC_MIC_GAIN_MIN, MAC_MIC_GAIN_MAX } from '../../services/voice/macEchoMode';
+import { DENOISE_IS_EXPERIMENTAL, denoiseEnabled, denoiseStrength, setDenoiseEnabled, setDenoiseStrength, type DenoiseStrength } from '../../services/voice/noiseSuppression';
 import { isMacOSPlatform } from '../../utils/platform';
 import { webrtcClient } from '../../services';
 
@@ -47,6 +48,9 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
   const [headphoneMode, setHeadphoneMode] = useState(macHeadphoneMode());
   // 低延迟模式关掉了平台 AGC，音量由这个软件增益决定。
   const [micGain, setMicGain] = useState(macMicGain());
+  // 实验性底噪抑制：低延迟模式关掉了平台降噪，这里补一层应用层降噪。
+  const [denoise, setDenoise] = useState(denoiseEnabled());
+  const [denoiseLevel, setDenoiseLevel] = useState(denoiseStrength());
 
   // 麦克风试音电平
   const [testing, setTesting] = useState(false);
@@ -371,6 +375,72 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                   'Raise if others can barely hear you; lower if the audio distorts.',
                 )}
               </Text>
+            </div>
+          )}
+
+          {headphoneMode && (
+            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px dashed rgba(128,128,128,0.25)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <Text strong>
+                  {tl('底噪抑制', 'Background Noise Suppression')}
+                  {DENOISE_IS_EXPERIMENTAL && (
+                    <Tag color="orange" style={{ marginInlineStart: 8, fontSize: 11 }}>
+                      {tl('实验性', 'Experimental')}
+                    </Tag>
+                  )}
+                </Text>
+                <Switch
+                  checked={denoise}
+                  onChange={value => {
+                    setDenoise(value);
+                    setDenoiseEnabled(value);
+                    // 降噪节点是建链时插入的，开关变化需要重建麦克风流才会生效。
+                    if (testing) {
+                      stopMicTest();
+                      void startMicTest(inputId);
+                    }
+                    void webrtcClient.refreshMicrophoneProcessing().catch(() =>
+                      message.error(tl('切换失败，请重新开启麦克风使其生效', 'Switch failed; re-enable the microphone to apply')),
+                    );
+                  }}
+                />
+              </div>
+              <div style={{ marginTop: 4 }}>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {tl(
+                    '压掉风扇、空调、键盘这类稳定底噪（高通 85 Hz + 谱减 + 噪声门）。室友说话属于人声，不会被消除——这类场景请优先用耳机自带的麦克风。',
+                    'Suppresses steady noise such as fans, AC and keyboards (85 Hz high-pass + spectral gating + noise gate). Other people talking is voice and is not removed — prefer your headset microphone in that situation.',
+                  )}
+                </Text>
+              </div>
+              {denoise && (
+                <div style={{ marginTop: 8 }}>
+                  <Segmented
+                    size="small"
+                    block
+                    value={denoiseLevel}
+                    onChange={value => {
+                      const next = value as DenoiseStrength;
+                      setDenoiseLevel(next);
+                      // 强度只更新活动 worklet 的参数，不需要重建麦克风流。
+                      setDenoiseStrength(next);
+                    }}
+                    options={[
+                      { value: 'light', label: tl('轻', 'Light') },
+                      { value: 'medium', label: tl('中', 'Medium') },
+                      { value: 'strong', label: tl('强', 'Strong') },
+                    ]}
+                  />
+                  <div style={{ marginTop: 6 }}>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {tl(
+                        '底噪还明显就调强；觉得自己的声音发闷、有「水下感」就调轻。',
+                        'Raise if background noise still comes through; lower if your own voice sounds muffled or underwater.',
+                      )}
+                    </Text>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

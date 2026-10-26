@@ -1,8 +1,16 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import workletUrl from './nativeMicrophoneWorklet.js?url&no-inline';
+import denoiseWorkletUrl from './denoiseWorklet.js?url&no-inline';
 import { pcmRms } from './microphoneLevel';
 import { isMacOSPlatform } from '../../utils/platform';
 import { macHeadphoneMode, macMicGain, subscribeMacMicGain } from './macEchoMode';
+import {
+  DENOISE_HIGHPASS_HZ,
+  DENOISE_PROCESSOR_NAME,
+  denoiseStrength,
+  noiseSuppressionActive,
+  subscribeDenoiseSettings,
+} from './noiseSuppression';
 
 const nativeLevels = new WeakMap<MediaStream, number>();
 /** Undefined for browser streams; native values come directly from WASAPI PCM. */
@@ -54,6 +62,12 @@ async function applyMacMicrophoneGain(raw: MediaStream, gain: number): Promise<M
   // 那在部分宿主环境下取不到构造函数，会让整条增益级抛异常并静默退回无增益的原始流。
   const ctx = new AudioContext();
   const source = ctx.createMediaStreamSource(raw);
+  // 高通放在最前面：先切掉 85 Hz 以下的风噪、桌面震动与直流漂移，人声基频不受影响。
+  // 用原生 BiquadFilterNode，零成本，不需要自己写滤波。
+  const highpass = ctx.createBiquadFilter();
+  highpass.type = 'highpass';
+  highpass.frequency.value = DENOISE_HIGHPASS_HZ;
+  highpass.Q.value = 0.707;
   const boost = ctx.createGain();
   boost.gain.value = gain;
   const limiter = ctx.createDynamicsCompressor();
@@ -65,7 +79,40 @@ async function applyMacMicrophoneGain(raw: MediaStream, gain: number): Promise<M
   limiter.release.value = 0.25;
   const dest = ctx.createMediaStreamDestination();
   dest.channelCount = 1;
-  source.connect(boost);
+
+  // 实验性底噪抑制：只在耳机低延迟模式下插入（那是唯一关掉平台处理、需要我们补降噪
+  // 的链路）。放在增益**之前**——先放大再降噪等于把噪声一起放大，limiter 还会压出泵感。
+  let denoiseNode: AudioWorkletNode | undefined;
+  let unsubscribeDenoise: (() => void) | undefined;
+  if (noiseSuppressionActive()) {
+    try {
+      await ctx.audioWorklet.addModule(denoiseWorkletUrl);
+      denoiseNode = new AudioWorkletNode(ctx, DENOISE_PROCESSOR_NAME, {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 1,
+        channelCountMode: 'explicit',
+        processorOptions: { strength: denoiseStrength() },
+      });
+      // 拖动强度滑杆时只改 worklet 参数，不重建麦克风流（否则会有一声断流）。
+      unsubscribeDenoise = subscribeDenoiseSettings(({ strength }) => {
+        denoiseNode?.port.postMessage({ type: 'strength', value: strength });
+      });
+    } catch (error) {
+      // 降噪不可用时退回纯增益链路：有底噪也好过没有声音。
+      console.warn('macOS 底噪抑制不可用，使用纯增益链路:', error);
+      denoiseNode = undefined;
+    }
+  }
+
+  source.connect(highpass);
+  if (denoiseNode) {
+    highpass.connect(denoiseNode);
+    denoiseNode.connect(boost);
+  } else {
+    highpass.connect(boost);
+  }
   boost.connect(limiter);
   limiter.connect(dest);
   // 必须等待 AudioContext 真正处于 running 状态，避免 MediaStreamDestination 在挂起时输出静音。
@@ -86,6 +133,9 @@ async function applyMacMicrophoneGain(raw: MediaStream, gain: number): Promise<M
   outTrack.getSettings = () => ({ ...settings(), deviceId: rawDeviceId });
   outTrack.stop = () => {
     unsubscribeGain();
+    unsubscribeDenoise?.();
+    denoiseNode?.port.close();
+    try { denoiseNode?.disconnect(); } catch { /* ignore */ }
     rawStops.forEach(stop => { try { stop(); } catch { /* ignore */ } });
     try { source.disconnect(); } catch { /* ignore */ }
     try { void ctx.close(); } catch { /* ignore */ }

@@ -16,10 +16,10 @@ const levelContext = vm.createContext({ exports: {} });
 vm.runInContext(ts.transpileModule(fs.readFileSync('src/services/voice/microphoneLevel.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, levelContext);
-function setup({ native = true, moduleFailure = false, startFailure = null, resumeMode = 'running', platform = 'Linux x86_64', headphoneMode = false, micGain = 3, timers = { setTimeout, clearTimeout } } = {}) {
+function setup({ native = true, moduleFailure = false, startFailure = null, resumeMode = 'running', platform = 'Linux x86_64', headphoneMode = false, micGain = 3, denoise = false, denoiseLevel = 'medium', timers = { setTimeout, clearTimeout } } = {}) {
   const calls = [], reads = [], nodes = [], contexts = [], browser = [];
   // 记录软件增益图里创建了哪些节点，用于断言耳机模式确实补了增益级。
-  const graph = { sources: 0, gains: [], compressors: 0 };
+  const graph = { sources: 0, gains: [], compressors: 0, highpass: [], workletModules: [], denoiseNodes: [] };
   const window = new EventTarget();
   class Track extends EventTarget {
     readyState = 'live';
@@ -32,11 +32,17 @@ function setup({ native = true, moduleFailure = false, startFailure = null, resu
     sampleRate = 48000;
     state = 'suspended';
     constructor() { contexts.push(this); }
-    audioWorklet = { addModule: async () => { if (moduleFailure) throw new Error('worklet'); } };
+    audioWorklet = { addModule: async url => { graph.workletModules.push(url); if (moduleFailure) throw new Error('worklet'); } };
     createMediaStreamDestination() { return { stream }; }
     // 软件增益级（macOS 耳机低延迟模式）所需的节点。
     createMediaStreamSource() { graph.sources++; return { connect() {}, disconnect() {} }; }
     createGain() { const node = { gain: { value: 1 }, connect() {}, disconnect() {} }; graph.gains.push(node); return node; }
+    // 底噪抑制链路里最先插入的高通滤波器。
+    createBiquadFilter() {
+      const node = { type: 'lowpass', frequency: { value: 0 }, Q: { value: 0 }, connect() {}, disconnect() {} };
+      graph.highpass.push(node);
+      return node;
+    }
     createDynamicsCompressor() {
       graph.compressors++;
       return { threshold: { value: 0 }, knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 }, connect() {}, disconnect() {} };
@@ -50,7 +56,12 @@ function setup({ native = true, moduleFailure = false, startFailure = null, resu
   }
   class Worklet {
     port = { messages: [], postMessage: bytes => this.port.messages.push(bytes), close: () => { this.closed = true; } };
-    constructor() { nodes.push(this); }
+    constructor(_context, name, options) {
+      this.name = name;
+      this.options = options;
+      nodes.push(this);
+      if (name === 'mctier-denoise') graph.denoiseNodes.push(this);
+    }
     connect() {}
     disconnect() {}
   }
@@ -67,12 +78,22 @@ function setup({ native = true, moduleFailure = false, startFailure = null, resu
   const platformContext = vm.createContext({ exports: {}, navigator: { platform } });
   vm.runInContext(platformCode, platformContext);
   const gainListeners = new Set();
-  const context = vm.createContext({ exports: {}, require: path => path.includes('microphoneLevel') ? levelContext.exports : path.includes('macEchoMode') ? { macHeadphoneMode: () => headphoneMode, macMicGain: () => micGain, subscribeMacMicGain: fn => { gainListeners.add(fn); return () => gainListeners.delete(fn); } } : path.includes('platform') ? platformContext.exports : path.includes('worklet') || path.includes('Worklet') ? { default: 'worklet.js' } : api,
+  const denoiseListeners = new Set();
+  // 底噪抑制模块的真实逻辑在 tests/noise-suppression.test.mjs 里覆盖；这里只需要
+  // 一个能反映「是否启用 / 当前强度」的桩，用来验证链路插在哪、强度怎么下发。
+  const noiseSuppressionStub = {
+    DENOISE_HIGHPASS_HZ: 85,
+    DENOISE_PROCESSOR_NAME: 'mctier-denoise',
+    denoiseStrength: () => denoiseLevel,
+    noiseSuppressionActive: () => denoise,
+    subscribeDenoiseSettings: fn => { denoiseListeners.add(fn); return () => denoiseListeners.delete(fn); },
+  };
+  const context = vm.createContext({ exports: {}, require: path => path.includes('microphoneLevel') ? levelContext.exports : path.includes('macEchoMode') ? { macHeadphoneMode: () => headphoneMode, macMicGain: () => micGain, subscribeMacMicGain: fn => { gainListeners.add(fn); return () => gainListeners.delete(fn); } } : path.includes('noiseSuppression') ? noiseSuppressionStub : path.includes('platform') ? platformContext.exports : path.includes('worklet') || path.includes('Worklet') ? { default: 'worklet.js' } : api,
     AudioContext: Context, AudioWorkletNode: Worklet, ArrayBuffer, DOMException, Event, window, console, ...timers,
     navigator: { platform, mediaDevices: { getUserMedia: async options => { browser.push(options); return stream; } } },
   });
   vm.runInContext(code, context);
-  return { api: context.exports, calls, reads, nodes, contexts, browser, graph, gainListeners, track, window };
+  return { api: context.exports, calls, reads, nodes, contexts, browser, graph, gainListeners, denoiseListeners, denoiseLevel, track, window };
 }
 test('native enumeration never starts recording; Windows capture never asks the browser', async () => {
   const f = setup();
@@ -322,6 +343,47 @@ test('macOS headphone mode disables every platform audio unit (VPIO) and restore
   assert.equal(f.gainListeners.size, 1, '应注册实时增益监听器');
   for (const fn of f.gainListeners) fn(6.5);
   assert.equal(f.graph.gains[0].gain.value, 6.5, '拖动滑杆应实时更新 GainNode.gain.value');
+});
+
+test('experimental denoise sits between the high-pass filter and the software gain', async () => {
+  // 降噪必须在增益之前：增益默认 ×3，先放大再降噪等于把噪声一起放大，limiter 还会压出泵感。
+  const f = setup({ platform: 'MacIntel', headphoneMode: true, denoise: true, denoiseLevel: 'strong' });
+  const stream = await f.api.openMicrophone('', true);
+  assert.equal(f.graph.highpass.length, 1, '应插入高通滤波器切掉 85 Hz 以下的风噪');
+  assert.equal(f.graph.highpass[0].type, 'highpass');
+  assert.equal(f.graph.highpass[0].frequency.value, 85);
+  assert.equal(f.graph.denoiseNodes.length, 1, '开启降噪时应插入一个 worklet 节点');
+  assert.equal(f.graph.denoiseNodes[0].name, 'mctier-denoise');
+  assert.equal(f.graph.denoiseNodes[0].options?.processorOptions?.strength, 'strong', '初始强度应随建链一起传给 worklet');
+  assert.ok(f.graph.workletModules.includes('worklet.js'), '应把降噪 worklet 模块装进 AudioContext');
+  // 强度变化要能实时下发：拖动滑杆不应重建麦克风流。
+  assert.equal(f.denoiseListeners.size, 1, '应注册强度监听器');
+  for (const fn of f.denoiseListeners) fn({ enabled: true, strength: 'light' });
+  const last = f.graph.denoiseNodes[0].port.messages.at(-1);
+  // sandbox 里创建的对象原型与测试文件不同，逐字段比较。
+  assert.equal(last.type, 'strength', '强度变化应以消息下发给 worklet');
+  assert.equal(last.value, 'light');
+  // 关麦时要一并注销订阅并关闭端口，否则反复开关麦克风会累积监听器。
+  stream.getAudioTracks()[0].stop();
+  assert.equal(f.denoiseListeners.size, 0, '停止麦克风后应注销强度监听器');
+  assert.ok(f.graph.denoiseNodes[0].closed, '停止麦克风后应关闭 worklet 端口');
+});
+
+test('denoise stays out of the graph when it is off, keeping AEC-free capture untouched', async () => {
+  const f = setup({ platform: 'MacIntel', headphoneMode: true, denoise: false });
+  await f.api.openMicrophone('', true);
+  assert.equal(f.graph.denoiseNodes.length, 0, '未开启降噪时不应插入 worklet');
+  assert.equal(f.graph.highpass.length, 1, '高通始终保留：它是零成本且只切掉无用人声以下频段');
+  assert.equal(f.graph.gains.length, 1, '纯增益链路仍然要补回音量');
+});
+
+test('denoise worklet failure falls back to the gain-only chain instead of muting the mic', async () => {
+  // worklet 装不上（例如 CSP/资源缺失）时必须退回纯增益链路：有底噪也好过没有声音。
+  const f = setup({ platform: 'MacIntel', headphoneMode: true, denoise: true, moduleFailure: true });
+  const stream = await f.api.openMicrophone('', true);
+  assert.ok(stream.getAudioTracks().length > 0, '仍应返回可用轨道');
+  assert.equal(f.graph.denoiseNodes.length, 0, '加载失败不应保留半连接的处理节点');
+  assert.equal(f.graph.gains.length, 1, '应退回纯增益链路');
 });
 
 test('macOS headphone mode preserves the raw stream deviceId and releases capture on stop', async () => {
