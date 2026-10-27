@@ -31,6 +31,7 @@ function setup({
   micGain = 3,
   denoise = false,
   denoiseLevel = 'medium',
+  readyFailure = false,
   timers = { setTimeout, clearTimeout },
 } = {}) {
   const calls = [],
@@ -46,6 +47,8 @@ function setup({
     highpass: [],
     workletModules: [],
     denoiseNodes: [],
+    // 记录 connect 关系，用于验证「握手失败后图被改回纯增益链路」。
+    connections: [],
   };
   const window = new EventTarget();
   class Track extends EventTarget {
@@ -77,20 +80,31 @@ function setup({
     // 软件增益级（macOS 耳机低延迟模式）所需的节点。
     createMediaStreamSource() {
       graph.sources++;
-      return { connect() {}, disconnect() {} };
+      const node = {
+        tag: 'source',
+        connect: (target) => graph.connections.push(`source->${target?.tag}`),
+        disconnect() {},
+      };
+      return node;
     }
     createGain() {
-      const node = { gain: { value: 1 }, connect() {}, disconnect() {} };
+      const node = {
+        tag: 'gain',
+        gain: { value: 1 },
+        connect: (target) => graph.connections.push(`gain->${target?.tag}`),
+        disconnect() {},
+      };
       graph.gains.push(node);
       return node;
     }
     // 底噪抑制链路里最先插入的高通滤波器。
     createBiquadFilter() {
       const node = {
+        tag: 'highpass',
         type: 'lowpass',
         frequency: { value: 0 },
         Q: { value: 0 },
-        connect() {},
+        connect: (target) => graph.connections.push(`highpass->${target?.tag}`),
         disconnect() {},
       };
       graph.highpass.push(node);
@@ -99,12 +113,13 @@ function setup({
     createDynamicsCompressor() {
       graph.compressors++;
       return {
+        tag: 'compressor',
         threshold: { value: 0 },
         knee: { value: 0 },
         ratio: { value: 0 },
         attack: { value: 0 },
         release: { value: 0 },
-        connect() {},
+        connect: (target) => graph.connections.push(`compressor->${target?.tag}`),
         disconnect() {},
       };
     }
@@ -124,15 +139,27 @@ function setup({
       close: () => {
         this.closed = true;
       },
+      // 真实 AudioWorkletProcessor 在构造时就端口上报 ready；主线程 start() 之后才投递，
+      // 这里用同一语义模拟：start 时才把 ready 交给 onmessage。
+      start: () => {
+        this.port.started = true;
+        if (readyFailure) return;
+        if (this.port.onmessage) this.port.onmessage({ data: { type: 'ready' } });
+      },
     };
     constructor(_context, name, options) {
       this.name = name;
+      this.tag = name;
       this.options = options;
       nodes.push(this);
       if (name === 'mctier-denoise') graph.denoiseNodes.push(this);
     }
-    connect() {}
-    disconnect() {}
+    connect(target) {
+      graph.connections.push(`${this.tag}->${target?.tag}`);
+    }
+    disconnect() {
+      graph.connections.push(`${this.tag}->(disconnect)`);
+    }
   }
   const api = {
     isTauri: () => true,
@@ -153,13 +180,15 @@ function setup({
   vm.runInContext(platformCode, platformContext);
   const gainListeners = new Set();
   const denoiseListeners = new Set();
+  const denoiseStatuses = [];
   // 底噪抑制模块的真实逻辑在 tests/noise-suppression.test.mjs 里覆盖；这里只需要
-  // 一个能反映「是否启用 / 当前强度」的桩，用来验证链路插在哪、强度怎么下发。
+  // 一个能反映「是否启用 / 当前强度 / 实际是否生效」的桩，用来验证链路插在哪。
   const noiseSuppressionStub = {
     DENOISE_HIGHPASS_HZ: 85,
     DENOISE_PROCESSOR_NAME: 'mctier-denoise',
     denoiseStrength: () => denoiseLevel,
     noiseSuppressionActive: () => denoise,
+    reportDenoiseRuntime: (status, detail = '') => denoiseStatuses.push({ status, detail }),
     subscribeDenoiseSettings: (fn) => {
       denoiseListeners.add(fn);
       return () => denoiseListeners.delete(fn);
@@ -194,6 +223,9 @@ function setup({
     window,
     console,
     ...timers,
+    // worklet 源码以 ?raw 内联、再用 blob URL 装进 AudioContext，需要这两个全局。
+    URL,
+    Blob,
     navigator: {
       platform,
       mediaDevices: {
@@ -216,6 +248,7 @@ function setup({
     gainListeners,
     denoiseListeners,
     denoiseLevel,
+    denoiseStatuses,
     track,
     window,
   };
@@ -593,8 +626,20 @@ test('experimental denoise sits between the high-pass filter and the software ga
     '初始强度应随建链一起传给 worklet'
   );
   assert.ok(
-    f.graph.workletModules.includes('worklet.js'),
-    '应把降噪 worklet 模块装进 AudioContext'
+    f.graph.workletModules.some((url) => url.startsWith('blob:')),
+    '应把降噪 worklet 以 blob URL 装进 AudioContext（自定义协议下 addModule 不可靠）'
+  );
+  // 处理器握手：只有确认它在跑才算「已生效」。
+  assert.equal(f.graph.denoiseNodes[0].port.started, true, '应等待 worklet 端口就绪');
+  assert.deepEqual(
+    f.denoiseStatuses.map((entry) => entry.status),
+    ['active'],
+    '握手成功后应回报 active'
+  );
+  assert.ok(
+    f.graph.connections.includes('highpass->mctier-denoise') &&
+      f.graph.connections.includes('mctier-denoise->gain'),
+    '降噪节点应串在高通与增益之间'
   );
   // 强度变化要能实时下发：拖动滑杆不应重建麦克风流。
   assert.equal(f.denoiseListeners.size, 1, '应注册强度监听器');
@@ -629,6 +674,35 @@ test('denoise worklet failure falls back to the gain-only chain instead of mutin
   assert.ok(stream.getAudioTracks().length > 0, '仍应返回可用轨道');
   assert.equal(f.graph.denoiseNodes.length, 0, '加载失败不应保留半连接的处理节点');
   assert.equal(f.graph.gains.length, 1, '应退回纯增益链路');
+});
+
+test('denoise reports failure and rewires the graph when the processor never starts', async () => {
+  // 打包后前端资源走自定义协议，addModule 可能 resolve 但处理器从不执行。
+  // 这种情况必须：改回纯增益链路 + 明确回报 failed，而不是静默当成「开着」。
+  const f = setup({
+    platform: 'MacIntel',
+    headphoneMode: true,
+    denoise: true,
+    readyFailure: true,
+  });
+  const stream = await f.api.openMicrophone('', true);
+  assert.ok(stream.getAudioTracks().length > 0, '仍应返回可用轨道');
+  assert.equal(f.graph.denoiseNodes[0].closed, true, '未启动的 worklet 端口应关闭');
+  assert.deepEqual(
+    f.denoiseStatuses.map((entry) => entry.status),
+    ['failed'],
+    '必须回报 failed，界面才能提示「未生效」'
+  );
+  // 图必须被改回 highpass → gain，否则信号会断在未执行的节点上。
+  const highpassTargets = f.graph.connections
+    .filter((pair) => pair.startsWith('highpass->'))
+    .map((pair) => pair.split('->')[1]);
+  assert.equal(
+    highpassTargets.at(-1),
+    'gain',
+    `握手失败后高通必须直连增益，实际链路: ${highpassTargets.join(' → ')}`
+  );
+  assert.equal(f.graph.gains.length, 1);
 });
 
 test('macOS headphone mode releases the raw track when the processing context fails', async () => {

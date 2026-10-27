@@ -358,6 +358,9 @@ if (typeof AudioWorkletProcessor === 'function' && typeof registerProcessor === 
           this.suppressor.reset();
         }
       };
+      // 告诉主线程「处理器真的被调起来了」。打包后的应用走自定义协议，addModule
+      // 有可能 resolve 但处理器从不执行；没有这个握手，降噪会静默失效而界面毫无提示。
+      this.port.postMessage({ type: 'ready', strength: this.suppressor.strength });
     }
 
     process(inputs, outputs) {

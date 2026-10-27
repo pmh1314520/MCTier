@@ -91,13 +91,49 @@ export function noiseSuppressionActive(): boolean {
   return isMacOSPlatform && macHeadphoneMode() && denoiseEnabled();
 }
 
-type DenoiseSettings = { enabled: boolean; strength: DenoiseStrength };
+/**
+ * 降噪在当前麦克风会话里的**实际**状态。
+ *
+ * 「开关打开」不等于「真的在降噪」：worklet 可能加载失败、处理器可能没被调起来
+ * （打包后走自定义协议时尤其容易静默失败）。不把这件事显示出来，用户开完开关
+ * 听不出区别，只能得出「这个功能没用」的结论。
+ */
+export type DenoiseRuntimeStatus = 'idle' | 'active' | 'failed';
+
+let runtimeStatus: DenoiseRuntimeStatus = 'idle';
+let runtimeDetail = '';
+
+/** 当前实际生效状态。 */
+export function denoiseRuntime(): { status: DenoiseRuntimeStatus; detail: string } {
+  return { status: runtimeStatus, detail: runtimeDetail };
+}
+
+/**
+ * 由麦克风建链代码回报实际状态（`active` = 处理器已确认在跑）。
+ * 同时通知订阅者，让设置页立刻反映「已生效 / 未生效」。
+ */
+export function reportDenoiseRuntime(status: DenoiseRuntimeStatus, detail = ''): void {
+  if (runtimeStatus === status && runtimeDetail === detail) return;
+  runtimeStatus = status;
+  runtimeDetail = detail;
+  notify();
+}
+
+type DenoiseSettings = {
+  enabled: boolean;
+  strength: DenoiseStrength;
+  runtime: DenoiseRuntimeStatus;
+};
 
 const LISTENERS = new Set<(settings: DenoiseSettings) => void>();
 
 function notify(): void {
-  const settings = { enabled: denoiseEnabled(), strength: denoiseStrength() };
-  LISTENERS.forEach(listener => {
+  const settings: DenoiseSettings = {
+    enabled: denoiseEnabled(),
+    strength: denoiseStrength(),
+    runtime: runtimeStatus,
+  };
+  LISTENERS.forEach((listener) => {
     try {
       listener(settings);
     } catch {
@@ -108,7 +144,7 @@ function notify(): void {
 
 /** 订阅设置变化：活动中的 worklet 用它实时改强度，无需重建麦克风流。 */
 export function subscribeDenoiseSettings(
-  listener: (settings: DenoiseSettings) => void,
+  listener: (settings: DenoiseSettings) => void
 ): () => void {
   LISTENERS.add(listener);
   return () => LISTENERS.delete(listener);

@@ -11,14 +11,49 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Modal, Select, Button, Typography, Space, Progress, Switch, Slider, Segmented, Tag, message } from 'antd';
+import {
+  Modal,
+  Select,
+  Button,
+  Typography,
+  Space,
+  Progress,
+  Switch,
+  Slider,
+  Segmented,
+  Tag,
+  message,
+} from 'antd';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
 import { audioDevices } from '../../services/voice/audioDevices';
-import { microphoneDevices, nativeMicrophoneLevel, openMicrophone, resumeAudioContext } from '../../services/voice/nativeMicrophone';
+import {
+  microphoneDevices,
+  nativeMicrophoneLevel,
+  openMicrophone,
+  resumeAudioContext,
+} from '../../services/voice/nativeMicrophone';
 import { microphoneLevelPercent, pcmRms } from '../../services/voice/microphoneLevel';
-import { macHeadphoneMode, setMacHeadphoneMode, macOutputIsSpeaker, macMicGain, setMacMicGain, MAC_MIC_GAIN_MIN, MAC_MIC_GAIN_MAX } from '../../services/voice/macEchoMode';
-import { DENOISE_IS_EXPERIMENTAL, denoiseEnabled, denoiseStrength, setDenoiseEnabled, setDenoiseStrength, type DenoiseStrength } from '../../services/voice/noiseSuppression';
+import {
+  macHeadphoneMode,
+  setMacHeadphoneMode,
+  macOutputIsSpeaker,
+  macMicGain,
+  setMacMicGain,
+  MAC_MIC_GAIN_MIN,
+  MAC_MIC_GAIN_MAX,
+} from '../../services/voice/macEchoMode';
+import {
+  DENOISE_IS_EXPERIMENTAL,
+  denoiseEnabled,
+  denoiseRuntime,
+  denoiseStrength,
+  setDenoiseEnabled,
+  setDenoiseStrength,
+  subscribeDenoiseSettings,
+  type DenoiseRuntimeStatus,
+  type DenoiseStrength,
+} from '../../services/voice/noiseSuppression';
 import { isMacOSPlatform } from '../../utils/platform';
 import { webrtcClient } from '../../services';
 
@@ -51,6 +86,8 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
   // 实验性底噪抑制：低延迟模式关掉了平台降噪，这里补一层应用层降噪。
   const [denoise, setDenoise] = useState(denoiseEnabled());
   const [denoiseLevel, setDenoiseLevel] = useState(denoiseStrength());
+  // 「开关打开」不等于「真的在降噪」，把实际状态显示出来。
+  const [denoiseStatus, setDenoiseStatus] = useState<DenoiseRuntimeStatus>(denoiseRuntime().status);
 
   // 麦克风试音电平
   const [testing, setTesting] = useState(false);
@@ -68,27 +105,47 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
     try {
       // Enumerating inputs does not open the microphone or start recording.
       const [microphones, browserDevices] = await Promise.all([
-        microphoneDevices(), navigator.mediaDevices.enumerateDevices(),
+        microphoneDevices(),
+        navigator.mediaDevices.enumerateDevices(),
       ]);
-      const devices = [...microphones, ...browserDevices.filter(device => device.kind === 'audiooutput')];
-      const defaultInput = microphones.find(device => device.isDefault);
-      const ins: DeviceOption[] = [{ value: '', label: `${tl('系统默认麦克风', 'System Default Microphone')}${defaultInput ? `（${defaultInput.label}）` : ''}` }];
-      const communicationsInput = microphones.find(device => device.isCommunications);
+      const devices = [
+        ...microphones,
+        ...browserDevices.filter((device) => device.kind === 'audiooutput'),
+      ];
+      const defaultInput = microphones.find((device) => device.isDefault);
+      const ins: DeviceOption[] = [
+        {
+          value: '',
+          label: `${tl('系统默认麦克风', 'System Default Microphone')}${defaultInput ? `（${defaultInput.label}）` : ''}`,
+        },
+      ];
+      const communicationsInput = microphones.find((device) => device.isCommunications);
       if (communicationsInput && communicationsInput.deviceId !== defaultInput?.deviceId) {
-        ins.push({ value: 'communications', label: `${tl('默认通信麦克风', 'Default Communications Microphone')}（${communicationsInput.label}）` });
+        ins.push({
+          value: 'communications',
+          label: `${tl('默认通信麦克风', 'Default Communications Microphone')}（${communicationsInput.label}）`,
+        });
       }
-      const outs: DeviceOption[] = [{ value: '', label: tl('系统默认扬声器', 'System Default Speaker') }];
+      const outs: DeviceOption[] = [
+        { value: '', label: tl('系统默认扬声器', 'System Default Speaker') },
+      ];
       devices.forEach((d) => {
         if (d.kind === 'audioinput') {
-          ins.push({ value: d.deviceId, label: d.label || `${tl('麦克风', 'Microphone')} ${ins.length}` });
+          ins.push({
+            value: d.deviceId,
+            label: d.label || `${tl('麦克风', 'Microphone')} ${ins.length}`,
+          });
         } else if (d.kind === 'audiooutput') {
-          outs.push({ value: d.deviceId, label: d.label || `${tl('扬声器', 'Speaker')} ${outs.length}` });
+          outs.push({
+            value: d.deviceId,
+            label: d.label || `${tl('扬声器', 'Speaker')} ${outs.length}`,
+          });
         }
       });
       setInputs(ins);
       setOutputs(outs);
       const savedInputId = audioDevices.getInputDeviceId();
-      if (savedInputId && !ins.some(option => option.value === savedInputId)) {
+      if (savedInputId && !ins.some((option) => option.value === savedInputId)) {
         audioDevices.setInputDeviceId('');
         setInputId('');
       }
@@ -141,8 +198,16 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
       stopMicTest();
       void startMicTest(id);
     }
-    message.success(tl('麦克风已切换，将在下次开启麦克风时生效', 'Microphone switched, effective next time you enable it'));
+    message.success(
+      tl(
+        '麦克风已切换，将在下次开启麦克风时生效',
+        'Microphone switched, effective next time you enable it'
+      )
+    );
   };
+
+  // 降噪实际状态由建链代码回报（处理器握手成功才算生效），订阅后即时反映到界面。
+  useEffect(() => subscribeDenoiseSettings(({ runtime }) => setDenoiseStatus(runtime)), []);
 
   const handleOutputChange = async (id: string) => {
     const previous = audioDevices.getOutputDeviceId();
@@ -152,7 +217,10 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
       if (typeof probe.setSinkId === 'function') await probe.setSinkId(id);
       await webrtcClient.applyOutputDeviceToAll(id);
       setOutputId(id);
-      audioDevices.setOutputDeviceId(id, outputs.find((option) => option.value === id)?.label || '');
+      audioDevices.setOutputDeviceId(
+        id,
+        outputs.find((option) => option.value === id)?.label || ''
+      );
       // 切到外放扬声器时必须关掉耳机低延迟模式（外放无 AEC 会回声），避免用户忘记后误判。
       // 在写入新设备 id 之后再判断，macOutputIsSpeaker 才能读到正确的当前输出。
       if (isMacOSPlatform && headphoneMode && (await macOutputIsSpeaker())) {
@@ -162,15 +230,19 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
         message.warning(
           tl(
             '已切换到扬声器，耳机低延迟模式已自动关闭（外放需要回声消除）。',
-            'Switched to speakers; headphone low-latency mode was turned off automatically (speakers need echo cancellation).',
-          ),
+            'Switched to speakers; headphone low-latency mode was turned off automatically (speakers need echo cancellation).'
+          )
         );
         return;
       }
-      message.success(tl('扬声器已切换并对当前通话生效', 'Speaker switched and applied to the current call'));
+      message.success(
+        tl('扬声器已切换并对当前通话生效', 'Speaker switched and applied to the current call')
+      );
     } catch (error) {
       await webrtcClient.applyOutputDeviceToAll(previous).catch(() => {});
-      message.error(`${tl('扬声器切换失败，请重新选择可用设备', 'Could not switch speaker; select an available device')}：${error}`);
+      message.error(
+        `${tl('扬声器切换失败，请重新选择可用设备', 'Could not switch speaker; select an available device')}：${error}`
+      );
     }
   };
 
@@ -180,10 +252,17 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
     try {
       const id = deviceId !== undefined ? deviceId : inputId;
       const stream = await openMicrophone(id);
-      if (generation !== testGeneration.current) { stream.getTracks().forEach(track => track.stop()); return; }
-      stream.getAudioTracks()[0]?.addEventListener('ended', () => {
-        if (generation === testGeneration.current) stopMicTest();
-      }, { once: true });
+      if (generation !== testGeneration.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      stream.getAudioTracks()[0]?.addEventListener(
+        'ended',
+        () => {
+          if (generation === testGeneration.current) stopMicTest();
+        },
+        { once: true }
+      );
       testStreamRef.current = stream;
       let readRms: () => number;
       if (nativeMicrophoneLevel(stream) !== undefined) {
@@ -193,7 +272,11 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
         const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
         ctxRef.current = ctx;
         await resumeAudioContext(ctx);
-        if (generation !== testGeneration.current) { stream.getTracks().forEach(track => track.stop()); void ctx.close().catch(() => {}); return; }
+        if (generation !== testGeneration.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          void ctx.close().catch(() => {});
+          return;
+        }
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 1024;
@@ -202,7 +285,10 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
         source.connect(analyser);
         analyser.connect(silent).connect(ctx.destination);
         const data = new Float32Array(analyser.fftSize);
-        readRms = () => { analyser.getFloatTimeDomainData(data); return pcmRms(data); };
+        readRms = () => {
+          analyser.getFloatTimeDomainData(data);
+          return pcmRms(data);
+        };
       }
       setTesting(true);
       const tick = () => {
@@ -215,7 +301,10 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
       if (generation !== testGeneration.current) return;
       stopMicTest();
       // 系统未授权麦克风时弹出授权引导（与开麦同一套流程），而不是只报一句错。
-      if (e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError')) {
+      if (
+        e instanceof DOMException &&
+        (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError')
+      ) {
         window.dispatchEvent(new CustomEvent('mctier-microphone-permission-required'));
         return;
       }
@@ -245,13 +334,13 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
         await (audio as any).setSinkId(outputId);
       }
       await audio.play();
-      await new Promise(resolve => setTimeout(resolve, 600));
+      await new Promise((resolve) => setTimeout(resolve, 600));
     } catch (e) {
       message.error(`${tl('扬声器试音失败', 'Speaker test failed')}：${e}`);
     } finally {
       audio.pause();
       audio.srcObject = null;
-      stream?.getTracks().forEach(track => track.stop());
+      stream?.getTracks().forEach((track) => track.stop());
       await ctx.close().catch(() => {});
     }
   };
@@ -270,13 +359,24 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
         <div style={{ marginTop: 10 }}>
           <Space>
             {!testing ? (
-              <Button size="small" onClick={() => void startMicTest()}>{tl('开始试音', 'Start Test')}</Button>
+              <Button size="small" onClick={() => void startMicTest()}>
+                {tl('开始试音', 'Start Test')}
+              </Button>
             ) : (
-              <Button size="small" danger onClick={stopMicTest}>{tl('停止试音', 'Stop Test')}</Button>
+              <Button size="small" danger onClick={stopMicTest}>
+                {tl('停止试音', 'Stop Test')}
+              </Button>
             )}
-            <Text type="secondary" style={{ fontSize: 12 }}>{tl('说话并观察下方电平', 'Speak and watch the level below')}</Text>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {tl('说话并观察下方电平', 'Speak and watch the level below')}
+            </Text>
           </Space>
-          <Progress percent={level} showInfo={false} strokeColor={level > 60 ? '#52c41a' : '#1677ff'} style={{ marginTop: 6 }} />
+          <Progress
+            percent={level}
+            showInfo={false}
+            strokeColor={level > 60 ? '#52c41a' : '#1677ff'}
+            style={{ marginTop: 6 }}
+          />
         </div>
       </div>
 
@@ -292,23 +392,37 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
               getPopupContainer={popupContainer}
             />
             <div style={{ marginTop: 10 }}>
-              <Button size="small" onClick={() => void testOutput()}>{tl('扬声器试音', 'Test Speaker')}</Button>
+              <Button size="small" onClick={() => void testOutput()}>
+                {tl('扬声器试音', 'Test Speaker')}
+              </Button>
             </div>
           </>
         ) : (
           <div style={{ marginTop: 6 }}>
-            <Text type="secondary">{tl('当前环境不支持切换输出设备，将使用系统默认扬声器。', 'Switching output device is not supported here; the system default speaker will be used.')}</Text>
+            <Text type="secondary">
+              {tl(
+                '当前环境不支持切换输出设备，将使用系统默认扬声器。',
+                'Switching output device is not supported here; the system default speaker will be used.'
+              )}
+            </Text>
           </div>
         )}
       </div>
 
       {isMacOSPlatform && (
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+            }}
+          >
             <Text strong>{tl('耳机低延迟模式', 'Headphone Low-Latency Mode')}</Text>
             <Switch
               checked={headphoneMode}
-              onChange={value => {
+              onChange={(value) => {
                 void (async () => {
                   // 防呆：外放扬声器必须保留 AEC，否则对方会听到回声。开启前先确认输出不是扬声器，
                   // 是则拒绝开启并说明原因，避免「忘了关 + 外放」这个最糟组合。
@@ -318,8 +432,8 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                     message.warning(
                       tl(
                         '检测到当前使用外放扬声器，无法开启低延迟模式：外放必须保留回声消除，否则对方会听到回声。请先切换到耳机。',
-                        'Speakers detected; low-latency mode cannot be enabled. Speakers require echo cancellation or others will hear an echo. Switch to headphones first.',
-                      ),
+                        'Speakers detected; low-latency mode cannot be enabled. Speakers require echo cancellation or others will hear an echo. Switch to headphones first.'
+                      )
                     );
                     return;
                   }
@@ -330,9 +444,16 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                     stopMicTest();
                     void startMicTest(inputId);
                   }
-                  await webrtcClient.refreshMicrophoneProcessing().catch(() =>
-                    message.error(tl('切换失败，请重新开启麦克风使其生效', 'Switch failed; re-enable the microphone to apply')),
-                  );
+                  await webrtcClient
+                    .refreshMicrophoneProcessing()
+                    .catch(() =>
+                      message.error(
+                        tl(
+                          '切换失败，请重新开启麦克风使其生效',
+                          'Switch failed; re-enable the microphone to apply'
+                        )
+                      )
+                    );
                 })();
               }}
             />
@@ -342,17 +463,24 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
               {headphoneMode
                 ? tl(
                     '已开启：当前使用耳机时更流畅，但对方外放时会听到回声。重启软件会自动恢复关闭；若改用外放请手动关闭。',
-                    'On: smoother while you wear headphones, but others on speakers will hear an echo. Restarting restores the default; turn this off if you switch to speakers.',
+                    'On: smoother while you wear headphones, but others on speakers will hear an echo. Restarting restores the default; turn this off if you switch to speakers.'
                   )
                 : tl(
                     '戴耳机时如果语音卡顿才打开：关闭回声消除换取流畅的双向通话。使用外放扬声器请保持关闭，否则对方会听到回声。重启软件后本开关自动回到关闭。',
-                    'Turn on only if voice stutters while wearing headphones: disables echo cancellation for smoother two-way audio. Keep off when using speakers, otherwise others hear an echo. This resets to off after a restart.',
+                    'Turn on only if voice stutters while wearing headphones: disables echo cancellation for smoother two-way audio. Keep off when using speakers, otherwise others hear an echo. This resets to off after a restart.'
                   )}
             </Text>
           </div>
           {headphoneMode && (
             <div style={{ marginTop: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                }}
+              >
                 <Text>{tl('麦克风音量', 'Microphone Level')}</Text>
                 <Text type="secondary" style={{ fontSize: 12 }}>{`${micGain.toFixed(1)}×`}</Text>
               </div>
@@ -364,7 +492,7 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                 max={MAC_MIC_GAIN_MAX}
                 step={0.5}
                 value={micGain}
-                onChange={value => {
+                onChange={(value) => {
                   setMicGain(value);
                   setMacMicGain(value);
                 }}
@@ -372,15 +500,28 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
               <Text type="secondary" style={{ fontSize: 12 }}>
                 {tl(
                   '对方听不清就调大，出现破音就调小。',
-                  'Raise if others can barely hear you; lower if the audio distorts.',
+                  'Raise if others can barely hear you; lower if the audio distorts.'
                 )}
               </Text>
             </div>
           )}
 
           {headphoneMode && (
-            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px dashed rgba(128,128,128,0.25)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div
+              style={{
+                marginTop: 14,
+                paddingTop: 12,
+                borderTop: '1px dashed rgba(128,128,128,0.25)',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                }}
+              >
                 <Text strong>
                   {tl('底噪抑制', 'Background Noise Suppression')}
                   {DENOISE_IS_EXPERIMENTAL && (
@@ -391,7 +532,7 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                 </Text>
                 <Switch
                   checked={denoise}
-                  onChange={value => {
+                  onChange={(value) => {
                     setDenoise(value);
                     setDenoiseEnabled(value);
                     // 降噪节点是建链时插入的，开关变化需要重建麦克风流才会生效。
@@ -399,9 +540,16 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                       stopMicTest();
                       void startMicTest(inputId);
                     }
-                    void webrtcClient.refreshMicrophoneProcessing().catch(() =>
-                      message.error(tl('切换失败，请重新开启麦克风使其生效', 'Switch failed; re-enable the microphone to apply')),
-                    );
+                    void webrtcClient
+                      .refreshMicrophoneProcessing()
+                      .catch(() =>
+                        message.error(
+                          tl(
+                            '切换失败，请重新开启麦克风使其生效',
+                            'Switch failed; re-enable the microphone to apply'
+                          )
+                        )
+                      );
                   }}
                 />
               </div>
@@ -409,7 +557,7 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                 <Text type="secondary" style={{ fontSize: 12 }}>
                   {tl(
                     '压掉风扇、空调、键盘这类稳定底噪（高通 85 Hz + 谱减 + 噪声门）。室友说话属于人声，不会被消除——这类场景请优先用耳机自带的麦克风。',
-                    'Suppresses steady noise such as fans, AC and keyboards (85 Hz high-pass + spectral gating + noise gate). Other people talking is voice and is not removed — prefer your headset microphone in that situation.',
+                    'Suppresses steady noise such as fans, AC and keyboards (85 Hz high-pass + spectral gating + noise gate). Other people talking is voice and is not removed — prefer your headset microphone in that situation.'
                   )}
                 </Text>
               </div>
@@ -419,7 +567,7 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                     size="small"
                     block
                     value={denoiseLevel}
-                    onChange={value => {
+                    onChange={(value) => {
                       const next = value as DenoiseStrength;
                       setDenoiseLevel(next);
                       // 强度只更新活动 worklet 的参数，不需要重建麦克风流。
@@ -435,8 +583,34 @@ export const VoiceDevicePanel: React.FC<VoiceDevicePanelProps> = ({ active = tru
                     <Text type="secondary" style={{ fontSize: 12 }}>
                       {tl(
                         '底噪还明显就调强；觉得自己的声音发闷、有「水下感」就调轻。',
-                        'Raise if background noise still comes through; lower if your own voice sounds muffled or underwater.',
+                        'Raise if background noise still comes through; lower if your own voice sounds muffled or underwater.'
                       )}
+                    </Text>
+                  </div>
+                  <div style={{ marginTop: 6 }}>
+                    {/* 「开了」不等于「生效了」：worklet 加载/启动失败时必须让用户看见，
+                        否则开完开关听不出区别，只会觉得功能没用。 */}
+                    <Text
+                      type={
+                        denoiseStatus === 'active'
+                          ? 'success'
+                          : denoiseStatus === 'failed'
+                            ? 'danger'
+                            : 'secondary'
+                      }
+                      style={{ fontSize: 12 }}
+                    >
+                      {denoiseStatus === 'active'
+                        ? tl('已生效：降噪处理器正在运行', 'Active: the denoiser is running')
+                        : denoiseStatus === 'failed'
+                          ? tl(
+                              '未生效：降噪没能启动（已自动退回纯增益链路）。重新开一次麦克风可重试。',
+                              'Not active: the denoiser failed to start (fell back to gain-only). Re-open the microphone to retry.'
+                            )
+                          : tl(
+                              '开启麦克风后生效，状态会显示在这里',
+                              'Takes effect once the microphone is on; the status shows here'
+                            )}
                     </Text>
                   </div>
                 </div>
@@ -460,9 +634,18 @@ interface VoiceSettingsProps {
 export const VoiceSettings: React.FC<VoiceSettingsProps> = ({ visible, onClose }) => {
   useTranslation();
   return (
-    <Modal title={tl('语音设备设置', 'Voice Device Settings')} open={visible} onCancel={onClose} footer={[
-      <Button key="close" type="primary" onClick={onClose}>{tl('完成', 'Done')}</Button>,
-    ]} width={460} centered>
+    <Modal
+      title={tl('语音设备设置', 'Voice Device Settings')}
+      open={visible}
+      onCancel={onClose}
+      footer={[
+        <Button key="close" type="primary" onClick={onClose}>
+          {tl('完成', 'Done')}
+        </Button>,
+      ]}
+      width={460}
+      centered
+    >
       <VoiceDevicePanel active={visible} />
     </Modal>
   );
