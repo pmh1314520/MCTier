@@ -267,6 +267,38 @@ test('package-lock.json 里的 registry 主机必须是官方域名', () => {
   );
 });
 
+test('可选的、以及平台不匹配的包允许缺席（否则跳过安装永远失效）', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'mctier-node-modules-'));
+  writeFileSync(
+    path.join(dir, 'package-lock.json'),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { name: 'root' },
+        'node_modules/left-pad': { version: '1.0.0' },
+        // esbuild 那类平台专用二进制：本机只会装其中一个。
+        'node_modules/@esbuild/aix-ppc64': {
+          version: '0.28.2',
+          optional: true,
+          os: ['aix'],
+          cpu: ['ppc64'],
+        },
+        'node_modules/fsevents': { version: '2.3.3', optional: true, os: ['darwin'] },
+      },
+    })
+  );
+  mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
+  writeFileSync(
+    path.join(dir, 'node_modules/.package-lock.json'),
+    JSON.stringify({
+      lockfileVersion: 3,
+      packages: { 'node_modules/left-pad': { version: '1.0.0' } },
+    })
+  );
+  const result = runChecker(dir);
+  assert.equal(result.status, 0, `可选/跨平台条目不该被当成缺依赖: ${result.stdout}`);
+});
+
 test('离线恢复路径：checker 能识别「被 npm ci 清理后中断」的目录', () => {
   // 这正是当前仓库踩到过的状态：node_modules 还在，但只剩空壳。
   const dir = makeProject({ installed: null });

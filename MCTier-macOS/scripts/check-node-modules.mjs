@@ -52,6 +52,24 @@ if (!fs.existsSync(installedLockPath)) {
 const wanted = readJson(lockPath).packages ?? {};
 const installed = readJson(installedLockPath).packages ?? {};
 
+/**
+ * 这个条目是否可能装在本机。
+ *
+ * npm 只会安装与本机 `os` / `cpu` 匹配的包（`@esbuild/darwin-arm64` 这类平台专用
+ * 二进制就是这样按需挑的）。把这些「本来就不该存在」的条目当成缺依赖，会让判定
+ * 永远为假，跳过安装的逻辑就失效了。
+ */
+const platformAllowed = (entry) => {
+  const allows = (list, value) => {
+    if (!Array.isArray(list) || list.length === 0) return true;
+    const excluded = list.some((item) => item.startsWith('!') && item.slice(1) === value);
+    if (excluded) return false;
+    const positive = list.filter((item) => !item.startsWith('!'));
+    return positive.length === 0 || positive.includes(value) || positive.includes('any');
+  };
+  return allows(entry.os, process.platform) && allows(entry.cpu, process.arch);
+};
+
 const missing = [];
 for (const [key, entry] of Object.entries(wanted)) {
   // 只比对真正安装到 node_modules 的包；跳过根项目和 workspace 条目。
@@ -59,6 +77,8 @@ for (const [key, entry] of Object.entries(wanted)) {
   if (entry.link) continue;
   const actual = installed[key];
   if (!actual) {
+    // 可选项（optionalDependencies）允许缺席；平台不匹配的包也允许缺席。
+    if (entry.optional === true || !platformAllowed(entry)) continue;
     missing.push(key);
   } else if (entry.version && actual.version !== entry.version) {
     missing.push(`${key}（期望 ${entry.version}，实际 ${actual.version}）`);
