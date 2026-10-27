@@ -75,7 +75,20 @@ TAURI_MACOS_CONFIG_ARGS=(--config "${MACOS_CONFIG}")
 export MCTIER_MACOS_EASYTIER_READY=1
 export MCTIER_MACOS_EASYTIER_ARCH="${TARGET}"
 
-npm ci
+# ── Node 依赖 ────────────────────────────────────────────────────────────────
+# 这里以前是裸的 `npm ci`。它会**先删掉 node_modules** 再重新下载，于是在离线、
+# 镜像不可达或 registry 被拦的环境里，脚本会把本来能用的依赖删空然后失败退出，
+# 把仓库留在坏状态（下一步 `npm run build` 直接 ERR_MODULE_NOT_FOUND，必须人工
+# 再跑一次 npm ci 才能恢复）。
+#
+# 现在这段策略独立在 scripts/node-deps.sh（可单独测试）：依赖已就绪就跳过安装；
+# 确实要装时先备份现有 node_modules，装失败连同离线重试一起失败后自动还原。
+# 显式跳过（CI 已缓存依赖、离线环境依赖已就位）：
+#   MCTIER_SKIP_NPM_INSTALL=1 ./MCTier-macOS/build-dmg.command
+# shellcheck source=MCTier-macOS/scripts/node-deps.sh
+source "${SCRIPT_DIR}/node-deps.sh"
+ensure_node_dependencies
+
 npm run build
 (cd src-tauri && cargo test --lib)
 
