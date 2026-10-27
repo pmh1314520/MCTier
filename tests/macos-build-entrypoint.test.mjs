@@ -239,6 +239,34 @@ test('node-deps.sh 在安装前备份、失败后还原', () => {
   assert.match(source, /npm ci --offline/, '应提供纯缓存离线重试');
 });
 
+test('package-lock.json 里的 registry 主机必须是官方域名', () => {
+  // npm 12 默认 `allow-remote=none`：lockfile 里 resolved 指向**非配置 registry** 的
+  // 直链时，npm 会把它当成 remote 包并直接拒绝安装（EALLOWREMOTE）。这条守住
+  // 「不要再把镜像域名写回 lockfile」，否则 npm ci 会在任何机器上直接失败。
+  // 用镜像的人不需要改 lockfile：npm 的 replace-registry-host 会把官方域名换成
+  // 本机配置的 registry。
+  const lock = JSON.parse(readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'));
+  const foreign = [];
+  for (const [name, entry] of Object.entries(lock.packages ?? {})) {
+    const resolved = entry?.resolved;
+    if (typeof resolved !== 'string' || !resolved.startsWith('https://')) continue;
+    let host;
+    try {
+      host = new URL(resolved).host;
+    } catch {
+      continue;
+    }
+    if (host.startsWith('registry.') && host !== 'registry.npmjs.org') {
+      foreign.push(`${name} → ${host}`);
+    }
+  }
+  assert.deepEqual(
+    foreign.slice(0, 5),
+    [],
+    `lockfile 里残留了非官方 registry 主机（前 5 条）——npm 12 会以 EALLOWREMOTE 拒绝安装`
+  );
+});
+
 test('离线恢复路径：checker 能识别「被 npm ci 清理后中断」的目录', () => {
   // 这正是当前仓库踩到过的状态：node_modules 还在，但只剩空壳。
   const dir = makeProject({ installed: null });
