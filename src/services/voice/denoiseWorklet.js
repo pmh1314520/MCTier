@@ -157,10 +157,15 @@ export class NoiseSuppressor {
     for (let i = 0; i < FFT_SIZE; i++) {
       this.window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FFT_SIZE);
     }
-    // 分析窗与合成窗各乘一次，50% 重叠下的重叠相加归一化系数。
-    let windowPower = 0;
-    for (let i = 0; i < FFT_SIZE; i++) windowPower += this.window[i] * this.window[i];
-    this.olaNorm = 1 / ((windowPower / FFT_SIZE) * (FFT_SIZE / HOP_SIZE));
+    // Hann 窗在分析与合成时各乘一次；50% 重叠的平方窗和不是常数。
+    // 按 hop 内的位置归一化，否则即使增益为 1 也会产生周期性幅度调制。
+    this.olaNorm = new Float32Array(HOP_SIZE);
+    for (let i = 0; i < HOP_SIZE; i++) {
+      this.olaNorm[i] = 1 / (
+        this.window[i] * this.window[i] +
+        this.window[i + HOP_SIZE] * this.window[i + HOP_SIZE]
+      );
+    }
 
     this.fft = new Radix2Fft(FFT_SIZE);
     this.re = new Float32Array(FFT_SIZE);
@@ -327,7 +332,7 @@ export class NoiseSuppressor {
     const ring = this.ring;
     for (let i = 0; i < hop; i++) {
       const at = (this.ringRead + this.ringLength) % ring.length;
-      ring[at] = this.ola[i] * this.olaNorm;
+      ring[at] = this.ola[i] * this.olaNorm[i];
       this.ringLength++;
     }
     this.ola.copyWithin(0, hop);

@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { NoiseSuppressor, STRENGTH_PRESETS, DENOISE_PROCESSOR_NAME } from '../src/services/voice/denoiseWorklet.js';
+import {
+  NoiseSuppressor,
+  STRENGTH_PRESETS,
+  DENOISE_PROCESSOR_NAME,
+} from '../src/services/voice/denoiseWorklet.js';
 
 /**
  * 实验性底噪抑制的两块验证：
@@ -37,7 +41,13 @@ function whiteNoise(length, amplitude, seed = 1) {
 /** 类语音信号：谐波堆 + 音节包络，用来量化「语音被保留了多少」。 */
 function speechLike(length) {
   const out = new Float32Array(length);
-  const partials = [[180, 0.4], [360, 0.25], [540, 0.15], [720, 0.1], [900, 0.07]];
+  const partials = [
+    [180, 0.4],
+    [360, 0.25],
+    [540, 0.15],
+    [720, 0.1],
+    [900, 0.07],
+  ];
   for (let i = 0; i < length; i++) {
     const t = i / SR;
     const envelope = 0.5 + 0.5 * Math.sin(2 * Math.PI * 2.5 * t);
@@ -88,7 +98,10 @@ test('强度三档单调：强 > 中 > 轻', () => {
   const light = attenuationDb('light');
   const medium = attenuationDb('medium');
   const strong = attenuationDb('strong');
-  assert.ok(strong < medium, `强档应比中档压得更狠：${strong.toFixed(1)} vs ${medium.toFixed(1)} dB`);
+  assert.ok(
+    strong < medium,
+    `强档应比中档压得更狠：${strong.toFixed(1)} vs ${medium.toFixed(1)} dB`
+  );
   assert.ok(medium < light, `中档应比轻档压得更狠：${medium.toFixed(1)} vs ${light.toFixed(1)} dB`);
   // 预置表本身也要保持单调，否则「调强反而更吵」这种 bug 会被文案掩盖。
   assert.ok(STRENGTH_PRESETS.strong.floorGain < STRENGTH_PRESETS.medium.floorGain);
@@ -119,7 +132,8 @@ test('输出与分块方式无关（128 样本渲染块 = 整段处理）', () =
   const whole = run(signal, 'medium');
   const chunked = runChunked(signal, 128, 'medium');
   let maxDiff = 0;
-  for (let i = 0; i < whole.length; i++) maxDiff = Math.max(maxDiff, Math.abs(whole[i] - chunked[i]));
+  for (let i = 0; i < whole.length; i++)
+    maxDiff = Math.max(maxDiff, Math.abs(whole[i] - chunked[i]));
   assert.ok(maxDiff < 1e-6, `分块处理必须等价，实测最大偏差 ${maxDiff}`);
 });
 
@@ -136,6 +150,21 @@ test('输出有限、有界，算法延迟不超过一个 FFT 帧', () => {
   let firstNonZero = 0;
   while (firstNonZero < output.length && output[firstNonZero] === 0) firstNonZero++;
   assert.ok(firstNonZero <= 512, `算法延迟应与一帧同量级，实测 ${firstNonZero} 样本`);
+});
+
+test('priming passthrough reconstructs samples without hop-rate modulation', () => {
+  // Stay within the 25-frame priming period, when all spectral gains are unity.
+  const input = Float32Array.from(
+    { length: 4096 },
+    (_, i) => 0.1 * Math.sin((2 * Math.PI * 1000 * i) / SR)
+  );
+  const output = run(input);
+  for (let i = 1024; i < output.length; i++) {
+    assert.ok(
+      Math.abs(output[i] - input[i - 512]) < 1e-6,
+      `sample ${i} must reconstruct the delayed input without amplitude modulation`
+    );
+  }
 });
 
 test('静音输入保持静音，且不会把参数 NaN 化', () => {
@@ -162,21 +191,24 @@ function loadSettings({ platform = 'MacIntel', headphoneMode = false, stored = {
   const platformContext = vm.createContext({ exports: {}, navigator: { platform } });
   vm.runInContext(platformCode, platformContext);
 
-  const code = ts.transpileModule(fs.readFileSync('src/services/voice/noiseSuppression.ts', 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const code = ts.transpileModule(
+    fs.readFileSync('src/services/voice/noiseSuppression.ts', 'utf8'),
+    {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }
+  ).outputText;
 
   const store = new Map(Object.entries(stored));
   const localStorage = {
-    getItem: key => (store.has(key) ? store.get(key) : null),
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
     setItem: (key, value) => store.set(key, String(value)),
-    removeItem: key => store.delete(key),
+    removeItem: (key) => store.delete(key),
   };
   const context = vm.createContext({
     exports: {},
     console,
     localStorage,
-    require: path =>
+    require: (path) =>
       path.includes('macEchoMode')
         ? { macHeadphoneMode: () => headphoneMode }
         : path.includes('platform')
@@ -195,20 +227,31 @@ test('底噪抑制默认关闭：实验性功能不替用户做决定', () => {
 });
 
 test('三个条件同时满足才真正生效（macOS + 耳机低延迟模式 + 用户开启）', () => {
-  const enabled = { 'mctier_macos_denoise_enabled': 'on' };
-  assert.equal(loadSettings({ stored: enabled, headphoneMode: false }).api.noiseSuppressionActive(), false, '非耳机模式不该叠降噪（平台 NS 已在工作）');
-  assert.equal(loadSettings({ stored: enabled, headphoneMode: true }).api.noiseSuppressionActive(), true);
+  const enabled = { mctier_macos_denoise_enabled: 'on' };
   assert.equal(
-    loadSettings({ platform: 'Win32', stored: enabled, headphoneMode: true }).api.noiseSuppressionActive(),
+    loadSettings({ stored: enabled, headphoneMode: false }).api.noiseSuppressionActive(),
     false,
-    '非 macOS 不走这条链路',
+    '非耳机模式不该叠降噪（平台 NS 已在工作）'
+  );
+  assert.equal(
+    loadSettings({ stored: enabled, headphoneMode: true }).api.noiseSuppressionActive(),
+    true
+  );
+  assert.equal(
+    loadSettings({
+      platform: 'Win32',
+      stored: enabled,
+      headphoneMode: true,
+    }).api.noiseSuppressionActive(),
+    false,
+    '非 macOS 不走这条链路'
   );
 });
 
 test('开关与强度持久化，非法强度回落到中档', () => {
   const { api, store } = loadSettings();
   const seen = [];
-  const unsubscribe = api.subscribeDenoiseSettings(settings => seen.push(settings));
+  const unsubscribe = api.subscribeDenoiseSettings((settings) => seen.push(settings));
   api.setDenoiseEnabled(true);
   api.setDenoiseStrength('strong');
   assert.equal(store.get('mctier_macos_denoise_enabled'), 'on');
