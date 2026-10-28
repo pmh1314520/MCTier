@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
 
@@ -194,27 +195,62 @@ function setup({
       return () => denoiseListeners.delete(fn);
     },
   };
+  // 处理链（processing/chain、processing/registry、processing/denoiseStage）是真实的
+  // TS 源码：这里用一个极小的按需转译加载器把它们跑起来，而不是用假实现顶掉——
+  // 否则「降噪串在高通和增益之间」「握手失败要改回纯增益」这些断言就失去意义。
+  const entryFile = path.resolve('src/services/voice/nativeMicrophone.ts');
+  const moduleCache = new Map();
+  const resolveRequire = (spec, fromFile) => {
+    if (spec.includes('microphoneLevel')) return levelContext.exports;
+    if (spec.includes('macEchoMode')) {
+      return {
+        macHeadphoneMode: () => headphoneMode,
+        macMicGain: () => micGain,
+        subscribeMacMicGain: (fn) => {
+          gainListeners.add(fn);
+          return () => gainListeners.delete(fn);
+        },
+      };
+    }
+    if (spec.includes('noiseSuppression')) return noiseSuppressionStub;
+    if (spec.includes('platform')) return platformContext.exports;
+    // `?url` / `?raw` 资源导入：值本身无关紧要（blob URL 由 URL.createObjectURL 造）。
+    if (spec.includes('?url') || spec.includes('?raw')) return { default: 'worklet.js' };
+    if (spec.includes('worklet') || spec.includes('Worklet')) return { default: 'worklet.js' };
+    if (!spec.startsWith('.')) return api;
+    const target = path.resolve(path.dirname(fromFile), spec);
+    return loadTsModule(target.endsWith('.ts') ? target : `${target}.ts`);
+  };
+  function loadTsModule(fullPath) {
+    if (moduleCache.has(fullPath)) return moduleCache.get(fullPath).exports;
+    const js = ts.transpileModule(fs.readFileSync(fullPath, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const module = { exports: {} };
+    moduleCache.set(fullPath, module);
+    const moduleContext = vm.createContext({
+      exports: module.exports,
+      module,
+      require: (spec) => resolveRequire(spec, fullPath),
+      AudioContext: Context,
+      AudioWorkletNode: Worklet,
+      ArrayBuffer,
+      Blob,
+      URL,
+      DOMException,
+      Event,
+      window,
+      console,
+      ...timers,
+      navigator: { platform },
+    });
+    vm.runInContext(js, moduleContext);
+    return module.exports;
+  }
+
   const context = vm.createContext({
     exports: {},
-    require: (path) =>
-      path.includes('microphoneLevel')
-        ? levelContext.exports
-        : path.includes('macEchoMode')
-          ? {
-              macHeadphoneMode: () => headphoneMode,
-              macMicGain: () => micGain,
-              subscribeMacMicGain: (fn) => {
-                gainListeners.add(fn);
-                return () => gainListeners.delete(fn);
-              },
-            }
-          : path.includes('noiseSuppression')
-            ? noiseSuppressionStub
-            : path.includes('platform')
-              ? platformContext.exports
-              : path.includes('worklet') || path.includes('Worklet')
-                ? { default: 'worklet.js' }
-                : api,
+    require: (spec) => resolveRequire(spec, entryFile),
     AudioContext: Context,
     AudioWorkletNode: Worklet,
     ArrayBuffer,

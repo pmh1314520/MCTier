@@ -1,18 +1,11 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import workletUrl from './nativeMicrophoneWorklet.js?url&no-inline';
-import denoiseWorkletUrl from './denoiseWorklet.js?url&no-inline';
-import denoiseWorkletSource from './denoiseWorklet.js?raw';
 import { pcmRms } from './microphoneLevel';
 import { isMacOSPlatform } from '../../utils/platform';
 import { macHeadphoneMode, macMicGain, subscribeMacMicGain } from './macEchoMode';
-import {
-  DENOISE_HIGHPASS_HZ,
-  DENOISE_PROCESSOR_NAME,
-  denoiseStrength,
-  noiseSuppressionActive,
-  reportDenoiseRuntime,
-  subscribeDenoiseSettings,
-} from './noiseSuppression';
+import { DENOISE_HIGHPASS_HZ } from './noiseSuppression';
+import { ProcessingChain } from './processing/chain';
+import { macVoiceProcessingStages } from './processing/registry';
 
 const nativeLevels = new WeakMap<MediaStream, number>();
 /** Undefined for browser streams; native values come directly from WASAPI PCM. */
@@ -63,59 +56,6 @@ export async function microphoneDevices(): Promise<MicrophoneDevice[]> {
 }
 
 /**
- * 把降噪 worklet 装进 AudioContext。
- *
- * 优先用 blob URL（源码以 `?raw` 内联进 bundle）：打包后的应用前端资源走自定义协议，
- * 部分 WebKit 版本对 `addModule(自定义协议 URL)` 支持不完整——可能 resolve 了却从不
- * 执行处理器。blob: 属于同源脚本，行为稳定；blob 失败再退回资源 URL 兜底。
- */
-async function addDenoiseModule(ctx: AudioContext): Promise<void> {
-  const url = URL.createObjectURL(
-    new Blob([denoiseWorkletSource], { type: 'application/javascript' })
-  );
-  try {
-    await ctx.audioWorklet.addModule(url);
-    return;
-  } catch (error) {
-    diagnostic('denoise-module', `blob addModule 失败: ${String(error)}`);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-  await ctx.audioWorklet.addModule(denoiseWorkletUrl);
-}
-
-/**
- * 等待 worklet 回报「处理器已启动」。
- *
- * `addModule` 成功只代表模块被解析了，处理器完全可能因为协议/上下文问题从不执行。
- * 超时即视为失败，调用方回退纯增益链路——否则降噪会静默失效而界面上毫无提示。
- */
-function waitForDenoiseReady(node: AudioWorkletNode, timeoutMs = 800): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (ready: boolean) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolve(ready);
-    };
-    timer = setTimeout(() => finish(false), timeoutMs);
-    node.port.onmessage = (event: MessageEvent) => {
-      if (event?.data && typeof event.data === 'object' && event.data.type === 'ready') {
-        finish(true);
-      }
-    };
-    // 处理器可能在 onmessage 赋值前就发过消息；显式 start 让端口把积压的消息投递出来。
-    try {
-      node.port.start?.();
-    } catch {
-      /* ignore */
-    }
-  });
-}
-
-/**
  * macOS「耳机低延迟模式」的软件增益级。
  *
  * 关掉平台音频处理会同时失去 macOS 只在 VPIO 单元里提供的 AGC，原始麦克风信号因此明显
@@ -130,8 +70,7 @@ async function applyMacMicrophoneGain(raw: MediaStream, gain: number): Promise<M
   // 那在部分宿主环境下取不到构造函数，会让整条增益级抛异常并静默退回无增益的原始流。
   const ctx = new AudioContext();
   let handedOff = false;
-  let denoiseNode: AudioWorkletNode | undefined;
-  let unsubscribeDenoise: (() => void) | undefined;
+  let chain: ProcessingChain | undefined;
   try {
     const source = ctx.createMediaStreamSource(raw);
     // 高通放在最前面：先切掉 85 Hz 以下的风噪、桌面震动与直流漂移，人声基频不受影响。
@@ -152,83 +91,24 @@ async function applyMacMicrophoneGain(raw: MediaStream, gain: number): Promise<M
     const dest = ctx.createMediaStreamDestination();
     dest.channelCount = 1;
 
-    // 实验性底噪抑制：只在耳机低延迟模式下插入（那是唯一关掉平台处理、需要我们补降噪
-    // 的链路）。放在增益**之前**——先放大再降噪等于把噪声一起放大，limiter 还会压出泵感。
-    denoiseNode = undefined;
-    unsubscribeDenoise = undefined;
-    if (noiseSuppressionActive()) {
-      try {
-        await addDenoiseModule(ctx);
-        denoiseNode = new AudioWorkletNode(ctx, DENOISE_PROCESSOR_NAME, {
-          numberOfInputs: 1,
-          numberOfOutputs: 1,
-          outputChannelCount: [1],
-          channelCount: 1,
-          channelCountMode: 'explicit',
-          processorOptions: { strength: denoiseStrength() },
-        });
-      } catch (error) {
-        // 降噪不可用时退回纯增益链路：有底噪也好过没有声音。
-        console.warn('macOS 底噪抑制不可用，使用纯增益链路:', error);
-        diagnostic('denoise-error', `worklet 加载失败: ${String(error)}`);
-        reportDenoiseRuntime('failed', '降噪模块加载失败');
-        denoiseNode = undefined;
-      }
-    }
-
-    // 图在「插入降噪」与「不插降噪」两种形态间切换：握手失败时要能就地改回来。
-    const wireGraph = (withDenoise: boolean) => {
-      try {
-        highpass.disconnect();
-      } catch {
-        /* ignore */
-      }
-      try {
-        denoiseNode?.disconnect();
-      } catch {
-        /* ignore */
-      }
-      if (withDenoise && denoiseNode) {
-        highpass.connect(denoiseNode);
-        denoiseNode.connect(boost);
-      } else {
-        highpass.connect(boost);
-      }
-    };
+    // 处理链：高通之后、增益之前的可插拔 stage（当前只有实验性底噪抑制）。
+    // 顺序与「有哪些 stage」由 processing/registry 决定，这里不写死任何算法。
+    const chainBuilt = await ProcessingChain.build(macVoiceProcessingStages(), {
+      ctx,
+      diagnostic: (stage, detail) => diagnostic(stage, detail),
+    });
+    chain = chainBuilt;
 
     source.connect(highpass);
-    wireGraph(Boolean(denoiseNode));
+    chainBuilt.wire(highpass, boost);
     boost.connect(limiter);
     limiter.connect(dest);
     // 必须等待 AudioContext 真正处于 running 状态，避免 MediaStreamDestination 在挂起时输出静音。
     await resumeAudioContext(ctx);
 
-    // 握手：addModule 成功 ≠ 处理器在跑。打包后的应用前端资源走自定义协议，
-    // 「模块装上了但 processor 从不执行」是真实存在的失败模式——不校验的话降噪
-    // 会静默失效，用户只会觉得「开了没用」。
-    if (denoiseNode) {
-      const ready = await waitForDenoiseReady(denoiseNode);
-      if (ready) {
-        reportDenoiseRuntime('active');
-        diagnostic('denoise', `已生效, strength=${denoiseStrength()}`);
-        // 拖动强度滑杆时只改 worklet 参数，不重建麦克风流（否则会有一声断流）。
-        unsubscribeDenoise = subscribeDenoiseSettings(({ strength }) => {
-          denoiseNode?.port.postMessage({ type: 'strength', value: strength });
-        });
-      } else {
-        diagnostic('denoise-error', 'worklet 处理器未启动，回退纯增益链路');
-        reportDenoiseRuntime('failed', '降噪处理器未启动');
-        const failedNode = denoiseNode;
-        denoiseNode = undefined;
-        try {
-          failedNode.port.close();
-          failedNode.disconnect();
-        } catch {
-          /* ignore */
-        }
-        wireGraph(false);
-      }
-    }
+    // 图连好、上下文跑起来之后才自检：起不来的 stage 会被摘掉并重新连线
+    // （否则信号会断在一个永远不会执行的节点上，听起来就是「麦克风没声」）。
+    await chainBuilt.verifyAll();
 
     // 实时订阅增益变化：用户拖动滑杆时直接调整 GainNode，无需重建麦克风流，试音电平条也能实时响应。
     const unsubscribeGain = subscribeMacMicGain((nextGain) => {
@@ -248,11 +128,8 @@ async function applyMacMicrophoneGain(raw: MediaStream, gain: number): Promise<M
       if (processedStopped) return;
       processedStopped = true;
       unsubscribeGain();
-      unsubscribeDenoise?.();
-      denoiseNode?.port.close();
-      if (denoiseNode) reportDenoiseRuntime('idle');
       try {
-        denoiseNode?.disconnect();
+        chainBuilt.dispose();
       } catch {
         /* ignore */
       }
@@ -290,10 +167,8 @@ async function applyMacMicrophoneGain(raw: MediaStream, gain: number): Promise<M
     // 尚未把停止责任交给输出轨道，必须主动拆图并关掉上下文。原始轨道不能在这里
     // 停止：调用方需要把它作为安全回退返回，否则一次 AudioContext 失败就会变成静音流。
     if (!handedOff) {
-      unsubscribeDenoise?.();
-      denoiseNode?.port.close();
       try {
-        denoiseNode?.disconnect();
+        chain?.dispose();
       } catch {
         /* ignore */
       }
