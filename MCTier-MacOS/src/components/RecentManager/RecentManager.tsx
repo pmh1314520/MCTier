@@ -34,17 +34,24 @@ export const RecentManager: React.FC<RecentManagerProps> = ({ visible, onClose, 
   // 避免内嵌 Popconfirm 在 Modal 内被遮挡导致「删除/清空」点击无反应。
   const { message, modal } = App.useApp();
   const [lobbies, setLobbies] = useState<RecentLobby[]>([]);
-  const [players, setPlayers] = useState<RecentPlayer[]>([]);
   const [activeTab, setActiveTab] = useState<string>('lobbies');
 
-  const refresh = () => {
-    void recentService.getRecentLobbies().then(setLobbies).catch(() => message.error(tl('无法读取加密大厅记录', 'Cannot read encrypted lobby records')));
-    setPlayers(recentService.getRecentPlayers());
-  };
-
+  const [revision, setRevision] = useState(0);
+  const players = React.useMemo<RecentPlayer[]>(() => visible ? recentService.getRecentPlayers() : [], [visible, revision]);
+  const refresh = () => setRevision(current => current + 1);
   useEffect(() => {
-    if (visible) refresh();
-  }, [visible]);
+    if (!visible) return;
+    let disposed = false;
+    void recentService.getRecentLobbies().then(items => {
+      if (!disposed) setLobbies(items);
+    }).catch(() => {
+      if (!disposed) {
+        setLobbies([]);
+        message.error(tl('无法读取加密大厅记录', 'Cannot read encrypted lobby records'));
+      }
+    });
+    return () => { disposed = true; };
+  }, [visible, revision, message]);
 
   const handleSelect = (lobby: RecentLobby) => {
     onSelectLobby(lobby);

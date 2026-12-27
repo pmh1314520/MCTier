@@ -13,4 +13,15 @@ class ChatOrderTest {
         }
         assertEquals(messages, orderedChatMessages(messages.reversed() + messages.first()))
     }
+
+    @Test fun alternatingPrivateRepliesRespectArrivalDespiteClockSkew() {
+        fun msg(from: String, to: String, time: Long) =
+            ChatMessage("msg-$from-$time-uuid", from, from, "text", time, recipientId = to)
+        val first = msg("desktop", "phone", 1800000080000L)
+        val reply = msg("phone", "desktop", 1800000000000L)
+        val last = msg("desktop", "phone", 1800000080001L)
+        val expected = listOf(first, reply, last)
+        assertEquals(expected, orderedChatMessages(expected + reply))
+        assertEquals(expected, orderedChatMessages(listOf(last, reply, first)))
+    }
 }

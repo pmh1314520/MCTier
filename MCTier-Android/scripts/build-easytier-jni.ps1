@@ -3,7 +3,7 @@
     构建 MCTier Android 端所需的 EasyTier FFI / JNI 动态库。
 
 .DESCRIPTION
-    默认使用仓库同级目录下已有的 EasyTier 源码；也可通过 -Repo / -Rev 让脚本自动
+    默认获取固定版本的官方源码；可指定 -EasyTierRoot 使用本地源码，或通过 -Repo / -Rev 自动
     clone 并 checkout 到指定完整 commit，使构建可复现（见 issue #17 第 11 条）。
 
     构建时会：
@@ -26,10 +26,10 @@
 
 .EXAMPLE
     .\build-easytier-jni.ps1
-    .\build-easytier-jni.ps1 -Repo https://github.com/EasyTier/EasyTier.git -Rev 79b562cdc9f1dc3f52195a47a02cf83542c225ab
+    .\build-easytier-jni.ps1 -Repo https://github.com/EasyTier/EasyTier.git -Rev 2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c
 #>
 param(
-    [string]$EasyTierRoot = (Join-Path (Resolve-Path "$PSScriptRoot\..\..\..").Path "EasyTier-main"),
+    [string]$EasyTierRoot = (Join-Path (Resolve-Path "$PSScriptRoot\..\..\..").Path "EasyTier-v2.7.2"),
     [string[]]$Abis = @("arm64-v8a"),
     [string]$Repo,
     [string]$Rev,
@@ -37,6 +37,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $PSBoundParameters.ContainsKey('EasyTierRoot') -and -not $Repo -and -not $Rev) {
+    $Repo = 'https://github.com/EasyTier/EasyTier.git'
+    $Rev = '2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c'
+}
 
 $OfficialEasyTierHost = "github.com"
 $OfficialEasyTierPath = "/EasyTier/EasyTier.git"
@@ -289,7 +294,11 @@ foreach ($abi in $Abis) {
     Set-Item -Path "Env:BINDGEN_EXTRA_CLANG_ARGS_$rustTarget" -Value $bindgenArgs
     Set-Item -Path ("Env:BINDGEN_EXTRA_CLANG_ARGS_" + $rustTarget.Replace("-", "_")) -Value $bindgenArgs
 
-    rustup target add $rustTarget
+    Push-Location $EasyTierRoot
+    try {
+        rustup target add $rustTarget
+        if ($LASTEXITCODE -ne 0) { throw "Failed to install Rust target $rustTarget" }
+    } finally { Pop-Location }
 
     Write-Host "Building EasyTier FFI for $abi..."
     Push-Location (Join-Path $EasyTierRoot "easytier-contrib\easytier-ffi")
@@ -305,8 +314,9 @@ foreach ($abi in $Abis) {
 
     $abiOut = Join-Path $jniLibs $abi
     New-Item -ItemType Directory -Force -Path $abiOut | Out-Null
-    Copy-Item -Force (Join-Path $EasyTierRoot "target\$rustTarget\release\libeasytier_ffi.so") $abiOut
-    Copy-Item -Force (Join-Path $EasyTierRoot "target\$rustTarget\release\libeasytier_android_jni.so") $abiOut
+    $buildRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $EasyTierRoot 'target' }
+    Copy-Item -Force (Join-Path $buildRoot "$rustTarget\release\libeasytier_ffi.so") $abiOut
+    Copy-Item -Force (Join-Path $buildRoot "$rustTarget\release\libeasytier_android_jni.so") $abiOut
 }
 
 Write-Host "EasyTier JNI libraries copied to $jniLibs"

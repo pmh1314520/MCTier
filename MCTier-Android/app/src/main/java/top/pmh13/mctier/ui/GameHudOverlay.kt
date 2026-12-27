@@ -244,10 +244,10 @@ object GameHudOverlay {
                     text = "—"; setTextColor(Color.parseColor("#9AA0A6"))
                 } else {
                     val lat = r.latencyMs
-                    text = if (lat == null) L("不可达", "unreachable") else "${lat}ms"
+                    text = if (lat == null) L("暂无延迟", "No RTT") else "${lat}ms"
                     setTextColor(
                         when {
-                            lat == null -> Color.parseColor("#FF5A5A")
+                            lat == null -> Color.parseColor("#9AA0A6")
                             lat < 80 -> Color.parseColor("#7CCF00")
                             lat < 200 -> Color.parseColor("#FFCC00")
                             else -> Color.parseColor("#FF8A3D")

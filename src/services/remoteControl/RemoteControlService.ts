@@ -1,3 +1,4 @@
+import { preferEfficientVideo, tuneVideoSenders } from '../webrtc/videoEncoding';
 /**
  * 远程控制服务（电脑 ⇄ 电脑）
  * - 控制端(controller)：接收被控端屏幕视频，捕获本地鼠标/键盘并通过数据通道发送
@@ -443,12 +444,18 @@ class RemoteControlService {
         return;
       }
       await this.flushPendingIce(expectedSessionId, expectedPeerId, pc);
+      await preferEfficientVideo(pc, sdp, DEFAULT_SCREEN_QUALITY);
+      if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc)) {
+        pc.close();
+        return;
+      }
       const answer = await pc.createAnswer();
       if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc)) {
         pc.close();
         return;
       }
       await pc.setLocalDescription(answer);
+      await tuneVideoSenders(pc);
       if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc)) {
         pc.close();
         return;

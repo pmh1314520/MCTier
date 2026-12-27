@@ -14,7 +14,7 @@ const val ChatMaxHistoryMessages = 1000
 const val ChatMaxHistoryBytes = 12 * 1024 * 1024
 const val ChatMaxHttpBodyBytes = 12 * 1024 * 1024
 const val ChatMaxAttachmentBytes = 64 * 1024 * 1024
-const val AppClientVersion = "3.10.0"
+const val AppClientVersion = "3.11.0"
 
 enum class AppConnectionState { Idle, Connecting, InLobby, Error }
 
@@ -152,6 +152,8 @@ data class UserSettings(
     // —— 进阶 EasyTier flags（对齐桌面端高级配置，均映射到真实生效的 flags）——
     val multiThread: Boolean = true,
     val useSmoltcp: Boolean = false,
+    val enableUdpFec: Boolean = false,
+    val allowUpnp: Boolean = false,
     val enableKcpProxy: Boolean = false,
     val enableQuicProxy: Boolean = false,
     val disableP2p: Boolean = false,

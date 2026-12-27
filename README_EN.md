@@ -6,7 +6,7 @@
   **A universal virtual-LAN networking tool**
 
   <p>
-    <img src="https://img.shields.io/badge/version-3.10.0-blue?style=flat-square" alt="Version">
+    <img src="https://img.shields.io/badge/version-3.11.0-blue?style=flat-square" alt="Version">
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-2ea44f?style=flat-square" alt="Windows 10/11">
     <img src="https://img.shields.io/badge/Android-supported-3ddc84?style=flat-square" alt="Android">
     <img src="https://img.shields.io/badge/license-Custom-orange?style=flat-square" alt="License">
@@ -253,9 +253,9 @@ docker compose -f docker-compose-http.yml logs -f
 .\scripts\build-easytier-npcap-free.ps1
 ```
 
-The first script downloads `easytier-windows-x86_64-v2.5.0.zip` from the official EasyTier release, verifies the SHA-256 of every file (aborting on any mismatch), then places them into `src-tauri/resources/binaries/`. Files that already exist and pass verification are skipped; pass `-Force` to re-fetch.
+The first script downloads `easytier-windows-x86_64-v2.7.2.zip` from the official EasyTier release, verifies the SHA-256 of every file (aborting on any mismatch), then places them into `src-tauri/resources/binaries/`. Files that already exist and pass verification are skipped; pass `-Force` to re-fetch.
 
-The second script exists for a specific reason: the official `easytier-core.exe` build **statically imports** Npcap's `packet.dll`, and Npcap is not open source software — it may not be redistributed with other software without written permission from the Nmap Project. This script clones EasyTier v2.5.0 (the same commit, so no version bump), applies [patches/pnet_datalink-0.35.0-no-npcap.patch](patches/pnet_datalink-0.35.0-no-npcap.patch) to drop that import, and then parses the resulting PE import table as a hard gate. It requires `cargo` (MSVC toolchain), `protoc` and `libclang`. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) section 8.
+The second script builds EasyTier v2.7.2 (`2d5d1c9e`) from unmodified source with `faketcp` disabled. It verifies both PE import tables and rejects binaries that depend on Npcap. Install Rust (MSVC), 7-Zip, `protoc` and `libclang` first. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) §8.
 
 ### Step 2: Build
 ```bash
@@ -336,16 +336,15 @@ Source: https://github.com/EasyTier/EasyTier
 
 | Component | Platform | Version | Commit | License | Modified |
 | --- | --- | --- | --- | --- | --- |
-| EasyTier | Windows (separate process) | v2.5.0 | `88a45d11...` | LGPL-3.0 | No |
-| EasyTier | Android (`.so` shared libs) | based on v2.6.0 | `79b562cd...` | LGPL-3.0 | Yes (see patch) |
+| EasyTier | Windows (separate process) | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | No |
+| EasyTier | Android (`.so` shared libs) | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | No |
 
 Related files:
 
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — versions, commits, modification status, how to obtain source, binary SHA-256
 - [LICENSE-LGPL-3.0.txt](LICENSE-LGPL-3.0.txt) — full LGPL-3.0 text
 - [LICENSE-GPL-3.0.txt](LICENSE-GPL-3.0.txt) — full GPL-3.0 text (incorporated by reference into LGPL-3.0)
-- [patches/easytier-2.6.0-mctier-android.patch](patches/easytier-2.6.0-mctier-android.patch) — EasyTier modifications for Android
-- [patches/pnet_datalink-0.35.0-no-npcap.patch](patches/pnet_datalink-0.35.0-no-npcap.patch) — removes the static Npcap `Packet.dll` link dependency on Windows
+- [scripts/build-easytier-npcap-free.ps1](scripts/build-easytier-npcap-free.ps1) — build the Windows core and CLI without Npcap
 - [docs/android/rebuild-with-modified-easytier.md](docs/android/rebuild-with-modified-easytier.md) — rebuild the Android app with your own modified EasyTier
 - [licenses/](licenses/) — full third-party license texts (LGPL-3.0, GPL-3.0, GPL-2.0, Apache-2.0, MIT, BSD-3-Clause, Wintun)
 

@@ -9,5 +9,11 @@ fun chatOrderTime(message: ChatMessage): Long {
         ?: message.timestamp
 }
 
-fun orderedChatMessages(messages: List<ChatMessage>): List<ChatMessage> =
-    messages.distinctBy { it.id }.sortedWith(compareBy<ChatMessage> { chatOrderTime(it) }.thenBy { it.id }).takeLast(500)
+// Each device has a different clock. Reorder only the slots belonging to
+// one sender in one conversation, keeping arrival order for timestamp ties.
+fun orderedChatMessages(messages: List<ChatMessage>): List<ChatMessage> {
+    val unique = messages.distinctBy { it.id }
+    val streams = unique.groupBy { it.playerId to it.recipientId }
+        .mapValues { (_, rows) -> rows.sortedBy(::chatOrderTime).iterator() }
+    return unique.map { streams.getValue(it.playerId to it.recipientId).next() }.takeLast(500)
+}

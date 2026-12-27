@@ -59,7 +59,7 @@ bash scripts/build.sh --no-bundle
 
 ### EasyTier 版本
 
-当前脚本固定 EasyTier 2.5.0，源码提交为 `88a45d115670631dfe6a05ba192387d615ddb95b`。脚本检查源码提交、Mach-O 架构及版本输出，并记录 SHA-256，不会将 Linux ELF 二进制冒充 macOS 文件。
+当前脚本固定 EasyTier 2.7.2，源码提交为 `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c`。脚本检查源码提交、Mach-O 架构及版本输出，并记录 SHA-256，不会将 Linux ELF 二进制冒充 macOS 文件。
 
 ```bash
 bash scripts/build-easytier.sh

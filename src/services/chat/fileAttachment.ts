@@ -22,7 +22,7 @@ export function parseChatAttachment(value: unknown): ChatAttachment | null {
   if (!candidate || typeof candidate !== 'object') return null;
   const item = candidate as Record<string, unknown>;
   if (typeof item.id !== 'string' || !safeId.test(item.id)) return null;
-  if (typeof item.name !== 'string' || !item.name || [...item.name].length > 180 || /[\x00-\x1f\\/:]/.test(item.name)) return null;
+  if (typeof item.name !== 'string' || !item.name || [...item.name].length > 180 || /[\\/:]/.test(item.name) || [...item.name].some(ch => ch.charCodeAt(0) < 32)) return null;
   if (typeof item.mime !== 'string' || item.mime.length > 128 || !safeMime.test(item.mime)) return null;
   if (typeof item.size !== 'number' || !Number.isSafeInteger(item.size) || item.size < 1 || item.size > MAX_CHAT_ATTACHMENT_BYTES) return null;
   return { id: item.id, name: item.name, mime: item.mime.toLowerCase(), size: item.size };

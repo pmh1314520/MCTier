@@ -91,10 +91,6 @@ const ServerNodeSelect: React.FC<ServerNodeSelectProps> = ({
     };
   }, [open]);
 
-  useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
-
   const openMenu = () => {
     if (disabled || options.length === 0) return;
     const triggerRect = triggerRef.current?.getBoundingClientRect();
@@ -473,7 +469,6 @@ export const LobbyForm: React.FC<LobbyFormProps> = ({ mode, onClose }) => {
     privateEasytierServer: DEFAULT_EASYTIER_SERVER,
     privateSignalingServer: 'wss://mctier.pmhs.top/signaling',
   });
-  // @ts-ignore - customNodes is used in useEffect to load custom nodes
   const [customNodes, setCustomNodes] = useState<CustomEasyTierNode[]>([]);
   const [serverNodes, setServerNodes] = useState(getServerNodes([]));
   const [temporaryServerNode, setTemporaryServerNode] = useState<string>();
@@ -1709,6 +1704,7 @@ export const LobbyForm: React.FC<LobbyFormProps> = ({ mode, onClose }) => {
                   }
                 >
                   <ServerNodeSelect
+                    key={loading ? 'busy' : 'ready'}
                     options={serverNodeOptions}
                     disabled={loading}
                     ariaLabel={tl('服务器节点', 'Server Node')}

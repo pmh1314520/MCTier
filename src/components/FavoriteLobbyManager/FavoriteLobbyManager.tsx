@@ -83,6 +83,7 @@ export const FavoriteLobbyManager: React.FC<FavoriteLobbyManagerProps> = ({
   useTranslation();
   // hook 版 message/modal：确认弹层置顶可点击，避免内嵌 Popconfirm 在 Modal 内被遮挡而点击无反应。
   const { message, modal } = App.useApp();
+  const [loadedAt, setLoadedAt] = useState(Date.now);
   const [favorites, setFavorites] = useState<FavoriteLobby[]>([]);
   const [editingFavorite, setEditingFavorite] = useState<FavoriteLobby | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
@@ -111,6 +112,7 @@ export const FavoriteLobbyManager: React.FC<FavoriteLobbyManagerProps> = ({
               })
             : [];
           if (disposed) return;
+          setLoadedAt(Date.now());
           setFavorites(normalized);
           localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
         }
@@ -215,7 +217,7 @@ export const FavoriteLobbyManager: React.FC<FavoriteLobbyManagerProps> = ({
 
   const fmtLastUsed = (ts?: number): string => {
     if (!ts) return tl('从未使用', 'Never used');
-    const diff = Date.now() - ts;
+    const diff = Math.max(0, loadedAt - ts);
     const min = Math.floor(diff / 60000);
     if (min < 1) return tl('刚刚使用', 'Just now');
     if (min < 60) return tl(`${min} 分钟前`, `${min}m ago`);

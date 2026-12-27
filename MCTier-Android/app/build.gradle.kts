@@ -21,8 +21,8 @@ android {
         testInstrumentationRunner = "top.pmh13.mctier.PeerUiInstrumentation"
         minSdk = 26
         targetSdk = 36
-        versionCode = 119
-        versionName = "3.10.0-android"
+        versionCode = 120
+        versionName = "3.11.0-android"
         ndk {
             // The bundled LocalVQE engine is currently built for the primary
             // Android ABI; unsupported ABIs retain the WebRTC hardware AEC/NS path.
@@ -96,7 +96,6 @@ val syncLicenseAssets by tasks.registering(Sync::class) {
     from(repoRoot.file("licenses/image-optimizer.txt"))
     from(repoRoot.file("shared/speech-model.json"))
     from(repoRoot.file("shared/compliance.json"))
-    from(repoRoot.file("patches/easytier-2.6.0-mctier-android.patch"))
     into(licenseAssetDir)
 }
 

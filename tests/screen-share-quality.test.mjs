@@ -65,6 +65,7 @@ test('real sharing service applies 4K/120 capture and encoding limits after nego
     assert.equal(captureOptions.frameRate, 120);
     assert.equal(captureOptions.resolution, 2160);
     await service.handleOffer({ shareId, playerId: 'viewer', playerName: 'Viewer', requirePassword: false, sdp: 'offer' });
+    assert.equal(outgoing.degradationPreference, 'maintain-framerate');
     assert.equal(outgoing.encodings[0].maxFramerate, 120);
     assert.equal(outgoing.encodings[0].maxBitrate, 32_000_000);
     service.stopSharing(shareId);

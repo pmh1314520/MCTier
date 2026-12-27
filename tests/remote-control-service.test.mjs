@@ -380,3 +380,26 @@ test('Android delayed accept is invalidated across lobby lifecycle changes', () 
   const leaveBlock = androidRepository.slice(androidRepository.indexOf('fun leaveLobby'), androidRepository.indexOf('fun reloadLobby'));
   assert.match(leaveBlock, /invalidatePendingRemoteControlAccept\(\)/);
 });
+
+
+test('controlled video prefers frame rate without requiring codec APIs or changing the offer', async () => {
+  const track = {kind:'video', stop() {}};
+  const mocks = installBrowserMocks({ capture: async () => ({ getTracks: () => [track], getVideoTracks: () => [track] }) });
+  const { remoteControlService: service } = await loadService(mocks.websocket);
+  const proto = globalThis.RTCPeerConnection.prototype;
+  let preference;
+  proto.addTrack = () => {};
+  proto.setRemoteDescription = async function(description) { this.remoteDescription = description; };
+  proto.createAnswer = async () => ({type: 'answer', sdp: 'answer'});
+  proto.getSenders = () => [{track, getParameters: () => ({encodings:[{}]}), setParameters: async params => {
+    preference = params.degradationPreference;
+  }}];
+  service.initialize('local', 'Local', mocks.websocket);
+  try {
+    service.handleRequest('sid-1', 'controller', 'Controller', 'local');
+    await service.acceptControl('sid-1', 'controller', 'Controller');
+    await service.handleOffer('sid-1', 'controller', 'local', 'a=rtpmap:104 H264/90000');
+    assert.equal(preference, 'maintain-framerate');
+    assert.equal(mocks.sent.at(-1).type, 'remote-control-answer');
+  } finally { service.stopControl(false); }
+});

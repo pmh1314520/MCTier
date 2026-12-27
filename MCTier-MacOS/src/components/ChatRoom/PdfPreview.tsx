@@ -14,6 +14,10 @@ GlobalWorkerOptions.workerSrc = pdfWorker;
 
 /** Canvas-only PDF content: no browser PDF toolbar, embedded scripts or external navigation. */
 export default function PdfPreview({ url }: { url: string }) {
+  return <PdfDocument key={url} url={url} />;
+}
+
+function PdfDocument({ url }: { url: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null);
@@ -28,12 +32,6 @@ export default function PdfPreview({ url }: { url: string }) {
     let disposed = false;
     const abort = new AbortController();
     let task: ReturnType<typeof getDocument> | undefined;
-    setDocument(null);
-    setPage(1);
-    setZoom(1);
-    setBusy(true);
-    setError('');
-    setChallenge(null);
     void (async () => {
       const response = await fetch(url, { signal: abort.signal });
       if (!response.ok || Number(response.headers.get('content-length')) > 64 * 1024 * 1024)
@@ -88,12 +86,12 @@ export default function PdfPreview({ url }: { url: string }) {
     if (!document || !canvas.current) return;
     let disposed = false;
     let task: { cancel(): void; promise: Promise<void> } | undefined;
-    setBusy(true);
-    setError('');
     void document
       .getPage(page)
       .then(async (pdfPage) => {
         if (disposed || !canvas.current) return;
+        setBusy(true);
+        setError('');
         const base = pdfPage.getViewport({ scale: 1 });
         const scale = Math.min(
           (width / base.width) * zoom * Math.min(window.devicePixelRatio || 1, 2),

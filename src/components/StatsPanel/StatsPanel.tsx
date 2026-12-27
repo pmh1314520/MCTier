@@ -3,7 +3,7 @@
  * 展示联机时长、加入次数、房主/成员、最长/平均时长、活跃时段、常玩伙伴排行等。
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Modal, Empty, Button, App } from 'antd';
 import { motion } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
@@ -50,15 +50,14 @@ const Donut: React.FC<{ host: number; member: number }> = ({ host, member }) => 
   );
 };
 
-export const StatsPanel: React.FC<StatsPanelProps> = ({ visible, onClose }) => {
+export const StatsPanel: React.FC<StatsPanelProps> = props =>
+  props.visible ? <OpenStatsPanel {...props} /> : null;
+
+const OpenStatsPanel: React.FC<StatsPanelProps> = ({ visible, onClose }) => {
   const { t } = useTranslation();
   const { message, modal } = App.useApp();
   const [stats, setStats] = useState<ComputedStats>(() => statsService.getStats());
   const [sessions, setSessions] = useState<SessionRecord[]>(() => statsService.getSessions());
-
-  useEffect(() => {
-    if (visible) { setStats(statsService.getStats()); setSessions(statsService.getSessions()); }
-  }, [visible]);
 
   const doClear = () => {
     statsService.clear();

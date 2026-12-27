@@ -56,11 +56,6 @@ export const RemoteControl: React.FC = () => {
     document.addEventListener('pointerlockchange', onLock);
     document.addEventListener('pointerlockerror', onError);
     window.addEventListener('blur', onBlur);
-    if (!controllerStream) {
-      gameMouseRef.current = false;
-      setGameMouse(false);
-      setPointerLocked(false);
-    }
     return () => {
       onBlur();
       document.removeEventListener('pointerlockchange', onLock);
@@ -156,6 +151,9 @@ export const RemoteControl: React.FC = () => {
     };
 
     const onEnded = () => {
+      gameMouseRef.current = false;
+      setGameMouse(false);
+      setPointerLocked(false);
       setControllerStream(null);
       setControllerPeer('');
       setControlledBy(null);

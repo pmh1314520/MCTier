@@ -14,11 +14,8 @@ use tauri::Manager;
 //   因此那 2 个文件在 Linux 上既不内嵌也不提取。
 // macOS：使用单独准备的 Mach-O easytier-core / easytier-cli，不能复用 Linux ELF。
 //
-// 不再内嵌 Npcap 的 Packet.dll：它此前是 easytier-core.exe 的启动期硬依赖
-// （PE 导入表静态导入，缺失即 0xC0000135），而该依赖并非功能需要，只是
-// pnet_datalink 无条件 #[link(name = "Packet")] 的连带结果。现随 MCTier 重建的
-// EasyTier 一并消除，详见 patches/pnet_datalink-0.35.0-no-npcap.patch 与
-// THIRD_PARTY_NOTICES.md §8。
+// Windows 用 EasyTier 官方源码构建，不启用 faketcp，也不打包 Packet.dll。
+// 构建脚本检查 core 和 cli 的 PE 导入表，详见 THIRD_PARTY_NOTICES.md §8。
 #[cfg(windows)]
 #[allow(dead_code)]
 static EASYTIER_CORE_BYTES: &[u8] = include_bytes!("../../resources/binaries/easytier-core.exe");

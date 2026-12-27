@@ -1,3 +1,4 @@
+import { preferEfficientVideo, tuneVideoSenders } from '../webrtc/videoEncoding';
 /**
  * 屏幕共享服务
  * 基于WebRTC实现P2P屏幕共享
@@ -1653,20 +1654,13 @@ class ScreenShareService {
       });
       await this.flushPendingIce(this.iceKey(offer.shareId, 'out', offer.playerId, offer.routeVersion), pc);
 
-      // 创建Answer
+      await preferEfficientVideo(pc, offer.sdp, isOwner ? this.localQuality : undefined);
+      if (this.peerConnections.get(connectionKey) !== pc) return;
       const answer = await pc.createAnswer();
+      if (this.peerConnections.get(connectionKey) !== pc) return;
       await pc.setLocalDescription(answer);
-      for (const sender of pc.getSenders()) {
-        if (sender.track?.kind !== 'video') continue;
-        const params = sender.getParameters();
-        params.degradationPreference = 'balanced';
-        params.encodings = (params.encodings?.length ? params.encodings : [{}]).map(encoding => ({
-          ...encoding, ...screenSenderLimits(this.localQuality, isOwner), scaleResolutionDownBy: 1,
-        }));
-        await sender.setParameters(params).catch(error => {
-          console.warn('⚠️ [ScreenShareService] 设置发送参数失败', error);
-        });
-      }
+      await tuneVideoSenders(pc, screenSenderLimits(this.localQuality, isOwner));
+      if (this.peerConnections.get(connectionKey) !== pc) return;
       this.startOutboundHealthHeartbeat(
         offer.shareId,
         offer.playerId,

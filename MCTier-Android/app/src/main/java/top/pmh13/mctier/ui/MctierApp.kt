@@ -1441,33 +1441,15 @@ private fun LobbyScreen(state: MctierUiState, repository: MctierRepository) {
         GameHudOverlay.applyOpacity(repository.state.value.settings.hudOpacity)
         GameHudOverlay.scale = repository.state.value.settings.hudScale.coerceIn(0.6f, 1.8f)
         GameHudOverlay.show(ctx)
-        val latCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        // 子协程：低频(每 4s)在 IO 线程探测延迟，写入缓存，避免阻塞说话状态的高频刷新
-        val probeJob = launch(kotlinx.coroutines.Dispatchers.IO) {
-            while (isActive) {
-                val st = repository.state.value
-                val selfId = st.playerId
-                st.players.filter { it.id != selfId }.forEach { p ->
-                    val ip = p.virtualIp
-                    val lat = if (ip.isNullOrBlank()) null else top.pmh13.mctier.ui.probeLatency(ip)
-                    if (lat != null) latCache[p.id] = lat else latCache.remove(p.id)
-                }
-                kotlinx.coroutines.delay(4000)
+        // Share the lobby's measurements instead of launching another probe loop.
+        while (isActive) {
+            val st = repository.state.value
+            val rows = st.players.filter { it.id != st.playerId }.map { p ->
+                val latency = st.playerLatencies[p.id]?.takeIf { it >= 0 }?.toLong()
+                GameHudOverlay.HudRow(p.name, latency, p.speaking, false)
             }
-        }
-        try {
-            // 主循环：高频(每 350ms)刷新说话/在线状态，绿点几乎即时跟随
-            while (hudOn) {
-                val st = repository.state.value
-                val selfId = st.playerId
-                val rows = st.players.filter { it.id != selfId }.map { p ->
-                    GameHudOverlay.HudRow(p.name, latCache[p.id], p.speaking, false)
-                }
-                GameHudOverlay.update(rows)
-                kotlinx.coroutines.delay(350)
-            }
-        } finally {
-            probeJob.cancel()
+            GameHudOverlay.update(rows)
+            kotlinx.coroutines.delay(350)
         }
     }
     // 退出大厅（本组件离开组合）时自动关闭 HUD 浮层，并置为关闭状态
@@ -2249,6 +2231,8 @@ private fun LobbyDynamicConfigView(state: MctierUiState, repository: MctierRepos
                     SwitchRow(L("延迟优先", "Latency first"), cfg.latencyFirst) { cfg = cfg.copy(latencyFirst = it) }
                     SwitchRow(L("多线程", "Multi-thread"), cfg.multiThread) { cfg = cfg.copy(multiThread = it) }
                     SwitchRow(L("启用 smoltcp 用户态协议栈", "Enable smoltcp stack"), cfg.useSmoltcp) { cfg = cfg.copy(useSmoltcp = it) }
+                    SwitchRow(L("UDP 前向纠错（需双方支持，增加流量）", "UDP FEC (both peers required, uses more data)"), cfg.enableUdpFec) { cfg = cfg.copy(enableUdpFec = it) }
+                    SwitchRow(L("允许 UPnP 端口映射（仅可信网络）", "Allow UPnP port mapping (trusted networks only)"), cfg.allowUpnp) { cfg = cfg.copy(allowUpnp = it) }
                     SwitchRow(L("启用 KCP 代理", "Enable KCP proxy"), cfg.enableKcpProxy) { cfg = cfg.copy(enableKcpProxy = it) }
                     SwitchRow(L("启用 QUIC 代理", "Enable QUIC proxy"), cfg.enableQuicProxy) { cfg = cfg.copy(enableQuicProxy = it) }
                     SwitchRow(L("禁用 P2P(仅走中继)", "Disable P2P (relay only)"), cfg.disableP2p) { cfg = cfg.copy(disableP2p = it) }
@@ -2270,6 +2254,7 @@ private fun LobbyDynamicConfigView(state: MctierUiState, repository: MctierRepos
                                 val d = UserSettings()
                                 cfg = cfg.copy(
                                     mtu = d.mtu, latencyFirst = d.latencyFirst, multiThread = d.multiThread,
+                                    enableUdpFec = d.enableUdpFec, allowUpnp = d.allowUpnp,
                                     useSmoltcp = d.useSmoltcp, enableKcpProxy = d.enableKcpProxy, enableQuicProxy = d.enableQuicProxy,
                                     disableP2p = d.disableP2p, disableUdpHolePunching = d.disableUdpHolePunching,
                                     relayAllPeerRpc = d.relayAllPeerRpc, privateMode = d.privateMode, enableAsExitNode = d.enableAsExitNode,
@@ -2285,6 +2270,7 @@ private fun LobbyDynamicConfigView(state: MctierUiState, repository: MctierRepos
                                 repository.updateSettings(repository.state.value.settings.copy(
                                     lobbyUseGlobalConfig = useGlobal,
                                     mtu = cfg.mtu, latencyFirst = cfg.latencyFirst, multiThread = cfg.multiThread,
+                                    enableUdpFec = cfg.enableUdpFec, allowUpnp = cfg.allowUpnp,
                                     useSmoltcp = cfg.useSmoltcp, enableKcpProxy = cfg.enableKcpProxy, enableQuicProxy = cfg.enableQuicProxy,
                                     disableP2p = cfg.disableP2p, disableUdpHolePunching = cfg.disableUdpHolePunching,
                                     relayAllPeerRpc = cfg.relayAllPeerRpc, privateMode = cfg.privateMode, enableAsExitNode = cfg.enableAsExitNode,
@@ -5169,6 +5155,8 @@ private fun SettingsPanel(state: MctierUiState, repository: MctierRepository) {
             Spacer(Modifier.height(4.dp))
             SwitchRow(L("多线程", "Multi-thread"), settings.multiThread) { onChange(settings.copy(multiThread = it)) }
             SwitchRow(L("启用 smoltcp 用户态协议栈", "Enable smoltcp stack"), settings.useSmoltcp) { onChange(settings.copy(useSmoltcp = it)) }
+            SwitchRow(L("UDP 前向纠错（需双方支持，增加流量）", "UDP FEC (both peers required, uses more data)"), settings.enableUdpFec) { onChange(settings.copy(enableUdpFec = it)) }
+            SwitchRow(L("允许 UPnP 端口映射（仅可信网络）", "Allow UPnP port mapping (trusted networks only)"), settings.allowUpnp) { onChange(settings.copy(allowUpnp = it)) }
             SwitchRow(L("启用 KCP 代理", "Enable KCP proxy"), settings.enableKcpProxy) { onChange(settings.copy(enableKcpProxy = it)) }
             SwitchRow(L("启用 QUIC 代理", "Enable QUIC proxy"), settings.enableQuicProxy) { onChange(settings.copy(enableQuicProxy = it)) }
             SwitchRow(L("启用 Zstd 压缩", "Enable Zstd compression"), settings.compressionZstd) { onChange(settings.copy(compressionZstd = it)) }
@@ -6252,11 +6240,6 @@ private enum class LicenseDoc(
     Lgpl("LICENSE-LGPL-3.0.txt", "LGPL-3.0 许可证全文", "LGPL-3.0 License Text"),
     Gpl("LICENSE-GPL-3.0.txt", "GPL-3.0 许可证全文", "GPL-3.0 License Text"),
     McTier("LICENSE.txt", "MCTier 自有代码许可证", "MCTier Own-Code License"),
-    EasyTierPatch(
-        "easytier-2.6.0-mctier-android.patch",
-        "EasyTier 修改补丁（Android）",
-        "EasyTier Modification Patch (Android)",
-    ),
 }
 
 /** 读取 assets 中的文本；失败时返回提示而不是抛出，避免"关于"页因读文件崩溃。 */
@@ -6326,12 +6309,12 @@ private fun AboutScreen(onBack: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         L(
-                            "· EasyTier —— LGPL-3.0（Android 端使用了修改版，修改补丁随仓库提供）\n" +
+                            "· EasyTier —— LGPL-3.0（v2.7.2，未修改上游源码）\n" +
                                 "· WebRTC —— BSD-3-Clause\n" +
                                 "· LocalVQE —— Apache-2.0；内嵌 GGML —— MIT\n" +
                                 "· GTCRN 模型权重 —— 训练数据含 CC BY 4.0 素材\n" +
                                 "· sherpa-onnx / Zipformer —— 本地语音识别，模型许可见完整声明\n· ZXing —— 二维码；AndroidX WorkManager —— 后台任务\n· OkHttp、NanoHTTPD、AndroidX、Kotlin 等依赖见完整声明",
-                            "· EasyTier — LGPL-3.0 (Android uses a modified build; the patch ships with the repository)\n" +
+                            "· EasyTier — LGPL-3.0 (v2.7.2, unmodified upstream source)\n" +
                                 "· WebRTC — BSD-3-Clause\n" +
                                 "· LocalVQE — Apache-2.0; bundled GGML — MIT\n" +
                                 "· GTCRN model weights — training data includes CC BY 4.0 material\n" +
@@ -6386,7 +6369,7 @@ private fun AboutScreen(onBack: () -> Unit) {
         }
     }
     licenseAsset?.let { doc ->
-        // 大文件（GPL-3.0 约 35KB、补丁约 37KB）在 IO 线程读取，避免阻塞主线程。
+        // 大文件（GPL-3.0 约 35KB）在 IO 线程读取，避免阻塞主线程。
         val content by produceState<String?>(initialValue = null, doc) {
             value = withContext(Dispatchers.IO) { readLicenseAsset(ctx, doc.assetName) }
         }

@@ -436,15 +436,15 @@ export const AboutWindow: React.FC<AboutWindowProps> = ({ onClose }) => {
                   <li>
                     {tl('Windows 端：', 'Windows: ')}
                     {tl(
-                      'v2.5.0（commit 88a45d11...），独立进程调用，未修改源码',
-                      'v2.5.0 (commit 88a45d11...), run as a separate process, source unmodified'
+                      'v2.7.2（commit 2d5d1c9e...），独立进程调用，未修改源码',
+                      'v2.7.2 (commit 2d5d1c9e...), run as a separate process, source unmodified'
                     )}
                   </li>
                   <li>
                     {tl('Android 端：', 'Android: ')}
                     {tl(
-                      '基于 v2.6.0（commit 79b562cd...）构建的动态库，已修改，补丁随源码仓库提供',
-                      'shared libraries built from v2.6.0 (commit 79b562cd...), modified; the patch is provided in the source repository'
+                      '基于 v2.7.2（commit 2d5d1c9e...）构建的动态库，未修改源码',
+                      'shared libraries built from unmodified v2.7.2 (commit 2d5d1c9e...)'
                     )}
                   </li>
                 </ul>

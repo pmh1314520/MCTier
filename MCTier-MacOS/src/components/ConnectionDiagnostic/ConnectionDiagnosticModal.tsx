@@ -1,3 +1,4 @@
+import { peerQuality } from '../../services/lobby/peerQuality';
 /**
  * 一键连接诊断面板
  * 聚合每位成员的连接类型(P2P直连/中继)、延迟、丢包，给出整体评分与优化建议。
@@ -29,9 +30,19 @@ interface Row {
   connType: 'p2p' | 'relay' | 'unknown';
   latency: number | null;
   loss: number;
+  measured: boolean;
 }
 
-export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps> = ({
+export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps> = props => {
+  const rosterKey = useAppStore(state => JSON.stringify([
+    state.lobby?.id, state.lobby?.virtualIp, state.currentPlayerId,
+    state.players.map(player => [player.id, player.virtualIp, player.name]),
+  ]));
+  // Discard any in-flight result as soon as identities, addresses, or the lobby change.
+  return props.visible ? <LobbyDiagnostics key={rosterKey} {...props} /> : null;
+};
+
+const LobbyDiagnostics: React.FC<ConnectionDiagnosticModalProps> = ({
   visible,
   onClose,
 }) => {
@@ -65,14 +76,14 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
         const c = connMap.get(p.virtualIp as string);
         const l = latMap.get(p.virtualIp as string);
         // 延迟优先用 EasyTier 自身统计，否则用兜底探测
-        const latency = c?.latencyMs ?? l?.latencyMs ?? null;
-        const loss = c?.lossRate ?? l?.lossRate ?? 0;
+        const { latencyMs: latency, lossRate: loss } = peerQuality(c, l);
         return {
           name: p.name,
           ip: p.virtualIp as string,
           connType: c ? c.connType : 'unknown',
           latency,
           loss,
+          measured: latency !== null || !!l,
         };
       });
       setRows(result);
@@ -89,11 +100,13 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
   // 整体评分与建议
   const reachable = rows.filter((r) => typeof r.latency === 'number');
   const relayCount = rows.filter((r) => r.connType === 'relay').length;
-  const offlineCount = rows.length - reachable.length;
+  const offlineCount = rows.filter(r => r.measured && r.latency === null).length;
+  const noSample = rows.filter(r => !r.measured).length;
   const avgLatency =
     reachable.length > 0
       ? Math.round(reachable.reduce((s, r) => s + (r.latency || 0), 0) / reachable.length)
       : null;
+  const hasMeasurements = rows.length > noSample;
   const maxLoss = rows.reduce((m, r) => Math.max(m, r.loss), 0);
 
   // 探测不可达会降低连接诊断分数，但不代表信令大厅成员已离开。
@@ -136,10 +149,11 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
     if (offlineCount > 0)
       suggestions.push(
         tl(
-          `${offlineCount} 位成员的虚拟 IP 聊天端口探测暂时不可达；这不代表对方已离开大厅，也不能单独据此判断语音状态。`,
-          `${offlineCount} member(s)' virtual-IP chat-port probes are currently unreachable. This does not mean they left the lobby or determine voice status.`
+          `${offlineCount} 位成员的虚拟 IP 聊天端口探测暂时超时；这不代表对方已离开大厅，也不能单独据此判断语音状态。`,
+          `${offlineCount} member(s)' virtual-IP chat-port probes timed out. This does not mean they left the lobby or determine voice status.`
         )
       );
+    if (noSample) suggestions.push(tl('部分成员暂无测量数据，请稍后重新诊断。', 'Some measurements are unavailable. Try again later.'));
     if (suggestions.length === 0)
       suggestions.push(
         tl('连接质量良好，无需调整。', 'Connection quality is good. No action needed.')
@@ -174,26 +188,26 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
           <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16 }}>
             <Progress
               type="dashboard"
-              percent={score}
+              percent={hasMeasurements ? score : 0}
               size={90}
               strokeColor={scoreColor}
-              format={(p) => <span style={{ color: scoreColor, fontWeight: 700 }}>{p}</span>}
+              format={(p) => <span style={{ color: scoreColor, fontWeight: 700 }}>{hasMeasurements ? p : '—'}</span>}
             />
             <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.8)', lineHeight: 1.9 }}>
               <div>
                 {tl('成员', 'Members')}：{rows.length}
                 {'\u3000'}
-                {tl('直连', 'P2P')}：{rows.length - relayCount - offlineCount}
+                {tl('直连', 'P2P')}：{rows.filter(r => r.connType === 'p2p').length}
                 {'\u3000'}
                 {tl('中继', 'Relay')}：{relayCount}
               </div>
               <div>
                 {tl('平均延迟', 'Avg latency')}：{avgLatency !== null ? `${avgLatency}ms` : '—'}
                 {'\u3000'}
-                {tl('最高丢包', 'Max loss')}：{maxLoss}%
+                {tl('最高丢包', 'Max loss')}：{hasMeasurements ? `${maxLoss}%` : '—'}
               </div>
               <div>
-                {tl('探测不可达', 'Unreachable')}：{offlineCount}
+                {tl('探测超时', 'Probe timeout')}：{offlineCount}
               </div>
             </div>
           </div>
@@ -229,7 +243,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
                 {r.connType === 'unknown' && <Tag>{tl('未知', 'Unknown')}</Tag>}
                 <Tag
                   color={
-                    r.latency === null
+                    !r.measured ? 'default' : r.latency === null
                       ? 'red'
                       : r.latency < 80
                         ? 'green'
@@ -238,7 +252,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
                           : 'orange'
                   }
                 >
-                  {r.latency === null ? tl('不可达', 'Unreachable') : `${r.latency}ms`}
+                  {!r.measured ? tl('暂无数据', 'No data') : r.latency === null ? tl('探测超时', 'Probe timeout') : `${r.latency}ms`}
                 </Tag>
                 {r.loss > 0 && (
                   <Tag color="volcano">

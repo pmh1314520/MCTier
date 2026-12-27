@@ -110,6 +110,11 @@ pub struct EasyTierAdvancedConfig {
     pub use_smoltcp: bool,
 
     // ========== 协议优化 ==========
+    /// Keep FEC and automatic router port mappings opt-in for existing profiles.
+    #[serde(default)]
+    pub enable_udp_fec: bool,
+    #[serde(default)]
+    pub allow_upnp: bool,
     /// 是否启用 KCP 代理
     pub enable_kcp_proxy: bool,
     /// 是否禁用 KCP 输入
@@ -235,6 +240,8 @@ impl Default for EasyTierAdvancedConfig {
             use_smoltcp: false,
 
             // 协议优化
+            enable_udp_fec: false,
+            allow_upnp: false,
             enable_kcp_proxy: false,
             disable_kcp_input: false,
             enable_quic_proxy: false,

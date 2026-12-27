@@ -19,7 +19,7 @@ data class NetworkSession(
 )
 
 class NetworkController(private val context: Context) {
-    private var currentInstanceName: String? = null
+    @Volatile private var currentInstanceName: String? = null
 
     fun vpnPrepareIntent(): Intent? = VpnService.prepare(context)
 
@@ -35,6 +35,8 @@ class NetworkController(private val context: Context) {
         asExitNode: Boolean = false,
         multiThread: Boolean = true,
         useSmoltcp: Boolean = false,
+        enableUdpFec: Boolean = false,
+        allowUpnp: Boolean = false,
         enableKcpProxy: Boolean = false,
         enableQuicProxy: Boolean = false,
         disableP2p: Boolean = false,
@@ -72,6 +74,8 @@ class NetworkController(private val context: Context) {
             asExitNode = asExitNode,
             multiThread = multiThread,
             useSmoltcp = useSmoltcp,
+            enableUdpFec = enableUdpFec,
+            allowUpnp = allowUpnp,
             enableKcpProxy = enableKcpProxy,
             enableQuicProxy = enableQuicProxy,
             disableP2p = disableP2p,
@@ -150,23 +154,8 @@ class NetworkController(private val context: Context) {
     // All platforms use the same /24. The VPN and native instance must agree.
     private fun lobbyRoute(lobbyName: String): String = "10.126.126.0/24"
 
-    private fun extractVirtualIpv4(json: String, instanceName: String): String? {
-        val instanceIndex = json.indexOf(instanceName)
-        if (instanceIndex < 0) return null
-        val afterInstance = json.substring(instanceIndex)
-        val ipRegex = Regex("""(?:"virtual_ipv4"|"virtualIpv4")[\s\S]{0,160}?"addr"\s*:\s*(-?\d+)[\s\S]{0,80}?(?:"network_length"|"networkLength")\s*:\s*(\d+)""")
-        val match = ipRegex.find(afterInstance) ?: return null
-        val addr = match.groupValues[1].toLong()
-        val prefix = match.groupValues[2].toInt()
-        val unsigned = addr and 0xFFFF_FFFFL
-        val ip = listOf(
-            (unsigned shr 24) and 0xFF,
-            (unsigned shr 16) and 0xFF,
-            (unsigned shr 8) and 0xFF,
-            unsigned and 0xFF,
-        ).joinToString(".")
-        return "$ip/$prefix"
-    }
+    private fun extractVirtualIpv4(json: String, instanceName: String): String? =
+        EasyTierSnapshot.parse(json, instanceName)?.localIp()
 
     private fun normalizeNode(node: String): String {
         val trimmed = node.trim()
@@ -188,26 +177,13 @@ class NetworkController(private val context: Context) {
      * EasyTier 路由 cost 字段：1 表示直接相连(P2P 直连)，>1 表示经中继转发。
      * 解析失败时返回空表（UI 显示“未知”）。
      */
-    fun peerConnectionTypes(): Map<String, String> {
+    fun peerConnectionTypes(): Map<String, String> = peerRoutes().mapValues { it.value.type }
+
+    internal fun peerRoutes(): Map<String, PeerRoute> {
+        val name = currentInstanceName ?: return emptyMap()
         if (!EasyTierJNI.available) return emptyMap()
         val json = runCatching { EasyTierJNI.collectNetworkInfos(20) }.getOrNull() ?: return emptyMap()
-        val result = HashMap<String, String>()
-        // 在 routes 数组里匹配 每条路由的 ipv4 addr 与其后的 cost
-        val regex = Regex(""""addr"\s*:\s*(-?\d+)[\s\S]{0,260}?"cost"\s*:\s*(\d+)""")
-        regex.findAll(json).forEach { m ->
-            val addr = m.groupValues[1].toLongOrNull() ?: return@forEach
-            val cost = m.groupValues[2].toIntOrNull() ?: return@forEach
-            val unsigned = addr and 0xFFFF_FFFFL
-            val ip = listOf(
-                (unsigned shr 24) and 0xFF, (unsigned shr 16) and 0xFF,
-                (unsigned shr 8) and 0xFF, unsigned and 0xFF,
-            ).joinToString(".")
-            // 仅记录大厅网段内的对端
-            if (ip.startsWith("10.126.")) {
-                result[ip] = if (cost <= 1) "p2p" else "relay"
-            }
-        }
-        return result
+        return EasyTierSnapshot.parse(json, name)?.routes().orEmpty()
     }
 
     private companion object {

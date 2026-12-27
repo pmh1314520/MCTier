@@ -11,8 +11,8 @@
 set -Eeuo pipefail
 
 EASYTIER_REPO="https://github.com/EasyTier/EasyTier.git"
-EASYTIER_COMMIT="88a45d115670631dfe6a05ba192387d615ddb95b"
-EASYTIER_VERSION="2.5.0"
+EASYTIER_COMMIT="2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c"
+EASYTIER_VERSION="2.7.2"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -74,8 +74,11 @@ done
 
 TARGET_DIR="${ROOT}/src-tauri/resources/binaries/macos/${TARGET}"
 if (( FORCE == 0 )) && [[ -x "${TARGET_DIR}/easytier-core" && -x "${TARGET_DIR}/easytier-cli" ]]; then
-  log "EasyTier macOS 二进制已存在。使用 --force 可强制重新构建。"
-  exit 0
+  if bash "${SCRIPT_DIR}/fetch-binaries.sh"; then
+    log "已验证 EasyTier macOS 二进制。使用 --force 可强制重新构建。"
+    exit 0
+  fi
+  log "已有二进制不匹配，重新构建固定版本。"
 fi
 
 WORK_DIR=""
@@ -105,7 +108,7 @@ log "Rust target: ${TARGET}"
 
 CARGO_TARGET_DIR="${SOURCE_DIR}/target-mctier-macos-${TARGET}"
 export CARGO_TARGET_DIR
-cargo build --release \
+cargo build --release --locked \
   --manifest-path "${SOURCE_DIR}/Cargo.toml" \
   --package easytier \
   --bin easytier-core \

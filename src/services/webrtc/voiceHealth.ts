@@ -28,7 +28,7 @@ export class VoiceHealth {
       this.previous = { received, sent };
       return null;
     }
-    if (sent !== null && previous?.sent != null && sent > previous.sent)
+    if (sent !== null && previous && previous.sent !== null && sent > previous.sent)
       this.remoteProgressAt = now;
     const receiving = previous !== undefined && received > previous.received;
     const reason = broken

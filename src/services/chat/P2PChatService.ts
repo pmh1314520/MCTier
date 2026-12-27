@@ -325,7 +325,7 @@ class P2PChatService {
     if (messageType !== 'announce' && messageType !== 'voicegroup' && messageType !== 'todo' && messageType !== 'recall' && messageType !== 'avatar' && !playerName) return;
     if (messageType === 'image' && !this.isSafeImageBytes(msg.image_data)) return;
     const attachment = messageType === 'file' ? parseChatAttachment(content) : null;
-    if (messageType === 'file' && (!attachment || msg.image_data != null)) return;
+    if (messageType === 'file' && (!attachment || (msg.image_data !== null && msg.image_data !== undefined))) return;
 
     const safeMessage: BackendChatMessage = {
       ...msg,

@@ -150,6 +150,12 @@ export const LobbyAdvancedConfigModal: React.FC<LobbyAdvancedConfigModalProps> =
 
                 {/* 协议优化 */}
                 <Panel header={tl('协议优化', 'Protocol Optimization')} key="protocol">
+                  <Form.Item name="enable_udp_fec" label={tl('UDP 前向纠错', 'UDP forward error correction')} valuePropName="checked" tooltip={tl('双方内核都支持时，可恢复部分丢包，但会增加带宽占用。', 'Can recover some lost packets when both peers support FEC. Uses extra bandwidth.')}>
+                    <Switch />
+                  </Form.Item>
+                  <Form.Item name="allow_upnp" label={tl('允许 UPnP 端口映射', 'Allow UPnP port mapping')} valuePropName="checked" tooltip={tl('仅在可信网络开启。允许内核向路由器请求端口映射，帮助直连。', 'Use on trusted networks only. Lets EasyTier request a router port mapping for direct connections.')}>
+                    <Switch />
+                  </Form.Item>
                   <Form.Item name="enable_kcp_proxy" label={tl('启用 KCP 代理', 'Enable KCP Proxy')} valuePropName="checked">
                     <Switch />
                   </Form.Item>
@@ -162,14 +168,11 @@ export const LobbyAdvancedConfigModal: React.FC<LobbyAdvancedConfigModalProps> =
                   <Form.Item name="disable_quic_input" label={tl('禁用 QUIC 输入', 'Disable QUIC Input')} valuePropName="checked">
                     <Switch />
                   </Form.Item>
-                  <Form.Item name="quic_listen_port" label={tl('QUIC 监听端口', 'QUIC Listen Port')}>
-                    <InputNumber min={0} max={65535} placeholder={tl('0（随机）', '0 (random)')} style={{ width: '100%' }} />
-                  </Form.Item>
                 </Panel>
 
                 {/* 加密和安全 */}
                 <Panel header={tl('加密和安全', 'Encryption & Security')} key="security">
-                  <Form.Item label={tl('加密算法', 'Encryption Algorithm')}>
+                  <Form.Item label={tl('加密算法', 'Encryption Algorithm')} tooltip={tl('MCTier 仅支持 AES-256-GCM。为保证各端互通，加密始终开启，不可更改。', 'MCTier uses AES-256-GCM only. Encryption stays on for compatibility across devices.')}>
                     <Input value="AES-256-GCM" readOnly />
                   </Form.Item>
                 </Panel>
@@ -234,7 +237,7 @@ export const LobbyAdvancedConfigModal: React.FC<LobbyAdvancedConfigModalProps> =
 
                 {/* 压缩 */}
                 <Panel header={tl('压缩', 'Compression')} key="compression">
-                  <Form.Item name="compression" label={tl('压缩算法', 'Compression Algorithm')}>
+                  <Form.Item name="compression" label={tl('压缩算法', 'Compression Algorithm')} tooltip={tl('支持：none、zstd、lzo。请确认对端也支持所选算法。', 'Supported: none, zstd, lzo. Check peer support before enabling compression.')}>
                     <Input placeholder="none" />
                   </Form.Item>
                 </Panel>

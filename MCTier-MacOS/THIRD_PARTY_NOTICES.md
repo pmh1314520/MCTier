@@ -5,7 +5,7 @@
 This file documents the third-party components distributed with MCTier, together with
 their licenses, upstream sources, versions and modification status.
 
-最后更新 / Last updated: 2026-10-04（对应 MCTier 3.10.0）
+最后更新 / Last updated: 2026-12-27（对应 MCTier 3.11.0）
 
 ---
 
@@ -15,8 +15,8 @@ their licenses, upstream sources, versions and modification status.
 
 | 组件 | 来源 | 版本 | Commit | 许可证 | 是否修改 |
 | --- | --- | --- | --- | --- | --- |
-| EasyTier (Windows `easytier-core.exe` / `easytier-cli.exe`) | https://github.com/EasyTier/EasyTier | v2.5.0 | `88a45d115670631dfe6a05ba192387d615ddb95b` | LGPL-3.0 | 是 / Yes（见 §8） |
-| EasyTier (Android `libeasytier_ffi.so` / `libeasytier_android_jni.so`) | https://github.com/EasyTier/EasyTier | 以 v2.6.0 为补丁基线 / patch baseline v2.6.0 | 基线 `79b562cdc9f1dc3f52195a47a02cf83542c225ab` + 本仓库补丁 | LGPL-3.0 | 是 / Yes（见 §5） |
+| EasyTier (Windows / Linux / macOS `easytier-core` / `easytier-cli`) | https://github.com/EasyTier/EasyTier | v2.7.2 | `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c` | LGPL-3.0 | 否 / No（Windows 关闭 faketcp，见 §8） |
+| EasyTier (Android `libeasytier_ffi.so` / `libeasytier_android_jni.so`) | https://github.com/EasyTier/EasyTier | v2.7.2 | `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c` | LGPL-3.0 | 否 / No（见 §5） |
 | Wintun (`wintun.dll`) | https://www.wintun.net | 0.14.1 | — | Wintun Prebuilt Binaries License | 否 / No（见 §7） |
 | WinDivert (`WinDivert64.sys`) | https://reqrypt.org/windivert.html | 2.2.2 | — | LGPL-3.0（双许可中所选分支） | 否 / No（见 §7） |
 | LocalVQE (`liblocalvqe.so`，仅 Android 端) | https://github.com/localai-org/LocalVQE | 见 §9 | — | Apache-2.0 | 否 / No（见 §9） |
@@ -69,131 +69,50 @@ MCTier 不对 EasyTier 的版权主体作任何额外主张。
 LGPL-3.0 要求许可证文本随发行版一同提供，因此两端均**不依赖联网**即可读到全文：
 
 - **Windows 桌面端**：`src-tauri/tauri.conf.json` 的 `bundle.resources` 将 `LICENSE`、
-  `THIRD_PARTY_NOTICES.md`、`licenses/*`（含 LGPL-3.0 与 GPL-3.0 全文）以及 Android 端的
-  EasyTier 补丁一并打进安装包的 `licenses/` 目录；应用「关于」窗口另有第三方组件声明区块。
+  `THIRD_PARTY_NOTICES.md`、`licenses/*`（含 LGPL-3.0 与 GPL-3.0 全文）一并打进安装包的 `licenses/` 目录；应用「关于」窗口另有第三方组件声明区块。
 - **Android 端**：`MCTier-Android/app/build.gradle.kts` 的 `syncLicenseAssets` 任务在构建时
   从仓库根目录复制 `LICENSE`（打包为 `LICENSE.txt`）、`LICENSE-LGPL-3.0.txt`、
-  `LICENSE-GPL-3.0.txt`、`THIRD_PARTY_NOTICES.md` 与 EasyTier 补丁进 APK 的 `assets/`；
+  `LICENSE-GPL-3.0.txt`、`THIRD_PARTY_NOTICES.md` 进 APK 的 `assets/`；
   「关于 → 开源许可与第三方组件」可直接在应用内查看这些全文。
   这些文件由构建任务从**单一来源**同步，不存在与仓库根目录不一致的副本；
   `isShrinkResources` 不会移除 `assets/` 下的文件（已在 release 产物中核验）。
 
 ---
 
-## 4. Windows 端 EasyTier 集成 / Windows Integration
+## 4. 桌面端 EasyTier 集成 / Desktop Integration
 
-**集成方式：独立进程（未链接 EasyTier 库）**
+MCTier 启动独立的 `easytier-core` 进程，通过 `easytier-cli` 和回环 RPC 接口读取状态。
+Windows 版使用下列自行构建的文件（见 §8），**不是**上游 ZIP 中的同名程序。
+Linux 使用官方 `easytier-linux-x86_64-v2.7.2.zip`，macOS 在目标架构构建，脚本会输出校验值。
 
-- MCTier 通过 `std::process::Command::new(&easytier_path)` 以**独立子进程**方式启动
-  `easytier-core.exe`，并通过命令行参数与标准输出交互
-  （见 `src-tauri/src/modules/network_service.rs`）。
-- `easytier-core.exe` / `easytier-cli.exe` 为上游官方发布的**独立可执行文件**，
-  由 `src-tauri/src/modules/resource_manager.rs` 在运行时释放到应用数据目录后调用。
-- MCTier 的 Rust 工程**没有**依赖 `easytier` crate：`src-tauri/Cargo.toml` 与
-  `src-tauri/Cargo.lock` 中均不存在 `easytier` 依赖项，不存在静态链接、动态库调用或 FFI。
-
-**未修改性证明（SHA-256）**
-
-MCTier 发布包中分发的 EasyTier 二进制（构建时取自 `src-tauri/resources/binaries/`；
-该目录下的 `.exe` / `.dll` 按 `.gitignore` 规则不纳入 Git 版本库，构建时直接使用上游官方发布包原件）
-与上游官方发布包 `easytier-windows-x86_64-v2.5.0.zip`（tag `v2.5.0`）逐字节一致：
-
-| 文件 | SHA-256 |
+| 文件 / File | SHA-256 |
 | --- | --- |
-| `easytier-core.exe` | `A47B63A7763FB4CCF9D56F3A7E936163619C89A1E34C9D1E84022375A7D2711F` |
-| `easytier-cli.exe` | `83A31B18CB92436BFD6D85C4A22B27594FB5A2EC7BB1E46ADF9245EBD935667B` |
-| `easytier-web.exe` | `4AFF79986A665F2919D32AE5BD928733A8C0555A474578D1E90AB96CE38F11EC` |
-| `easytier-web-embed.exe` | `3CE38602FD67499646CC8996D8B7A8A03E409C5F4B72623B09C97B97B75F850E` |
-
-`easytier-core.exe --version` 输出 `easytier-core 2.5.0-88a45d11`，与 tag `v2.5.0`
-的 commit `88a45d115670631dfe6a05ba192387d615ddb95b` 对应。
-
-任何人可通过以下方式独立复核：下载上述官方发布包，对同名文件计算 SHA-256 并比对。
+| Windows `easytier-core.exe` | `9611809C635EAA7452B29C5EC7BDF8F4846A172138DB1B1231E239D4A4E35B0C` |
+| Windows `easytier-cli.exe` | `9C9EDD6F26B6FBD54C99F6ECE6DA797BB95E0FE3B0AE3E70B596F887AA634D23` |
+| Linux x86_64 `easytier-core` | `F49CFA5474989EDDAE1BFF258846437FC9CEE2B5D0EA5DBE0343E63C36AA9366` |
+| Linux x86_64 `easytier-cli` | `04C8B19A8C3058B09D6ABBF2B4FDC08F8B17AD75E2B8B256A4E8D9DF7BBEE6B6` |
 
 ---
 
-## 5. Android 端 EasyTier 集成与修改说明 / Android Integration and Modifications
+## 5. Android 端 EasyTier 集成 / Android Integration
 
-**集成方式：动态库（`.so`）+ JNI/FFI**
+Android 通过 `com.easytier.jni.EasyTierJNI` 调用随 APK 分发的 arm64-v8a 共享库。
+两个库由同一份上游源码构建。JNI 库编入了 FFI crate，不通过 `DT_NEEDED` 引用单独的 FFI `.so`。
+修改 FFI 后应重建并替换**两个**文件。下列校验值对应仓库 `jniLibs` 中的输入文件。
 
-- `libeasytier_ffi.so`：EasyTier 的 C ABI 动态库（`easytier-contrib/easytier-ffi`）。
-- `libeasytier_android_jni.so`：EasyTier 的 Android JNI 动态库
-  （`easytier-contrib/easytier-android-jni`），动态链接 `libeasytier_ffi.so`。
-- 位置：`MCTier-Android/app/src/main/jniLibs/arm64-v8a/`（已纳入 Git 版本库），
-  安装后位于 APK 的 `lib/arm64-v8a/`。
-- 由 `MCTier-Android/scripts/build-easytier-jni.ps1` 通过 Android NDK 交叉编译产生。
-
-**修改状态：已修改（B）**
-
-Android 端 `.so` 由**经过修改的** EasyTier 源码构建。该源码可由公开的 EasyTier v2.6.0
-（commit `79b562cdc9f1dc3f52195a47a02cf83542c225ab`）加上本仓库提供的补丁精确重建
-（基线的详细说明见下文“关于基线的诚实说明”）。完整差异以补丁形式提供：
-
-```
-patches/easytier-2.6.0-mctier-android.patch
-```
-
-该补丁共涉及 22 个文件（21 个修改 + 1 个新增），SHA-256：
-`A9563F1798C86EF7DC123F6037568C37771CD3B464F4100CDA8EE94D9F2E951A`
-
-主要修改项及目的：
-
-| 文件 | 修改目的 |
+| 文件 / File | SHA-256 |
 | --- | --- |
-| `easytier-contrib/easytier-ffi/src/lib.rs` | `set_tun_fd` 失败时输出具体错误信息与已知实例名，便于 Android 侧定位 TUN 传递失败原因 |
-| `easytier-contrib/easytier-android-jni/build.rs`（新增） | 声明链接搜索路径并动态链接 `easytier_ffi`，使 JNI 库可在 NDK 交叉编译下正确链接 |
-| `easytier-contrib/easytier-android-jni/Cargo.toml` | 启用上述 `build.rs` |
-| `easytier/src/tunnel/mod.rs` | 为 `TunnelType` 派生 `IntoStaticStr` |
-| `easytier/src/tunnel/*.rs`、`easytier/src/connector/*.rs`、`easytier/src/proto/*` | 与所用源码快照一致的 `resolved_remote_addr` 相关差异 |
-| `tauri-plugin-vpnservice/Cargo.toml` | 固定 `tauri` / `tauri-plugin` 版本以适配构建环境 |
-
-**关于基线的诚实说明**
-
-Android 侧所用的 EasyTier 源码快照与上游任何单一发布 tag 均**不是**逐字节相同，
-因此本项目**不**声称“基于某个 tag 且未修改”。经比对确认：
-
-- 该快照的 `easytier/Cargo.toml` 版本号为 `2.6.0`；
-- 但它**缺少** v2.6.0 tag 中已包含的部分 `resolved_remote_addr` 相关改动，
-  而 v2.5.0 中完全不存在该特性 —— 说明该快照对应 v2.5.0 与 v2.6.0 之间的某个**中间提交**
-  （版本号已提升为 2.6.0、但 tag 尚未发布时的状态）；
-- 在该上游快照之上，还存在 MCTier 自行所作的修改（例如 `known_names` 错误信息、
-  新增 `easytier-contrib/easytier-android-jni/build.rs`，这些内容在
-  v2.5.0 / v2.6.0 / v2.6.1 / main 中均不存在）。
-
-因此，上述补丁 `patches/easytier-2.6.0-mctier-android.patch` 是**以公开可获取的 v2.6.0
-tag 为基线**的完整差异记录，其中同时包含「上游中间提交与 v2.6.0 的差异」与
-「MCTier 自身的修改」两部分。以 v2.6.0 作为基线是为了让任何人都能用一个明确、
-可下载的公开版本 + 一个补丁，精确重建出 MCTier 实际使用的源码。
-
-**可复现性验证**
-
-以 v2.6.0 源码为基线应用该补丁后，所得源码与 MCTier 实际构建所用源码逐字节一致
-（已对补丁涉及的全部 22 个文件校验通过）。复核步骤见
-`docs/android/rebuild-with-modified-easytier.md`。
-
-构建产物 SHA-256（供对应关系参考；Rust 构建默认不保证比特级可复现）：
-
-| 文件 | SHA-256 |
-| --- | --- |
-| `libeasytier_ffi.so` | `E30B48D5D04A85C0A244FF250173B7D476029ED985368DC6F1029466A8CBB60B` |
-| `libeasytier_android_jni.so` | `353B19D46FD1329C0C13EC060A4366BB080E7BCCD00C413FD0B63689FE9B3E4F` |
+| `libeasytier_android_jni.so` | `D71ABA51CFE33F82ADC62E88C2246B80ADC82441AC104F8F571CE1AC9BD3E6E4` |
+| `libeasytier_ffi.so` | `23D5F33C0C2F19B1FD2E5F8C65762EF9660B06C0A22366ED475D816EA7811A74` |
 
 ---
 
 ## 6. 源码获取方式 / How to Obtain the Corresponding Source
 
-使用者**无需联系 MCTier 作者**即可获得 EasyTier 对应源码：
-
-1. **上游源码**：https://github.com/EasyTier/EasyTier
-   - Windows 端：tag `v2.5.0`
-     （https://github.com/EasyTier/EasyTier/releases/tag/v2.5.0）
-   - Android 端基线：tag `v2.6.0`
-     （https://github.com/EasyTier/EasyTier/releases/tag/v2.6.0）
-2. **MCTier 所作修改**：本仓库 `patches/easytier-2.6.0-mctier-android.patch`
-   （随源码仓库公开分发，GitHub 与 Gitee 镜像均可获取）。
-3. **重新构建说明**：`docs/android/rebuild-with-modified-easytier.md`。
-
-MCTier 承诺在提供对应发布版本期间持续保持上述源码与补丁可公开获取。
+- [EasyTier v2.7.2 源码](https://github.com/EasyTier/EasyTier/tree/2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c)（所有平台同一提交），[官方发行文件及校验值](https://github.com/EasyTier/EasyTier/releases/tag/v2.7.2)。
+- [MCTier 源码与构建脚本](https://github.com/pmh1314520/MCTier)：Windows `scripts/build-easytier-npcap-free.ps1`，Linux `MCTier-Linux/scripts/fetch-binaries.sh`，macOS `MCTier-MacOS/scripts/build-easytier.sh`。
+- Android：使用 `MCTier-Android/scripts/build-easytier-jni.ps1 -EasyTierRoot <源码目录>`，可按 `docs/android/rebuild-with-modified-easytier.md` 自行修改、重新构建、签名和安装。
+- 旧版本的补丁仅供查阅历史，3.11.0 不使用。编译器版本、构建路径与编译参数可能导致重新构建的二进制校验值不同。
 
 ---
 
@@ -231,85 +150,14 @@ WinDivert 属 §3 许可证边界所述的 LGPL 组件，MCTier 自定义协议�
 
 ---
 
-## 8. Npcap 依赖的移除 / Removal of the Npcap Dependency
+## 8. Windows Npcap 依赖的移除 / Removal of the Npcap Dependency
 
-**当前状态：MCTier 不再包含、也不再需要任何 Npcap 文件。**
-
-此前的 Windows 发布包捆绑了 Npcap 的 `Packet.dll`。Npcap 不是开源软件，未经
-Nmap Project 书面许可不得随其他软件再分发，而本项目并未取得该许可，因此这是一处
-**开源合规风险**（不是安全漏洞）。本版本通过重新构建 EasyTier 彻底消除了它。
-
-### 8.1 依赖的真实成因 / Root Cause
-
-**技术事实（已实测）**：EasyTier 官方发布包中 `easytier-core.exe` 的 PE 导入表
-**静态导入** `packet.dll`（`easytier-cli.exe` 不导入）。Windows 加载器在进程启动时
-解析静态导入，因此在缺少 `Packet.dll` 的目录中运行 `easytier-core.exe --version`
-会直接以 `0xC0000135`（`STATUS_DLL_NOT_FOUND`）失败——即使全程使用 Wintun 模式、
-从未打开任何 datalink channel 也一样。也就是说，**单纯删掉 `Packet.dll` 会让组网完全不可用**。
-
-该硬依赖**不是**由某个 pcap/npcap feature 开关引入的，也不是 MCTier 自身代码调用了
-Npcap（MCTier 的源码中没有任何 Npcap 调用）。源码级成因：
-
-- `pnet_datalink-0.35.0/src/bindings/winpcap.rs` 中的 `#[link(name = "Packet")]`
-  仅由 `#[cfg(windows)]` 门控，**并未**置于任何 `pcap` feature 之后；
-- `pnet_datalink` 由 `pnet` 的**默认 `std` feature** 间接引入，而 EasyTier 在
-  `easytier/Cargo.toml` 中声明为 `pnet = { version = "0.35.0", features = ["serde"] }`
-  （未关闭默认 feature），于是 `Packet` 被无条件链接。
-
-在 Windows 上 `pnet::datalink` 只用于两处降级回退：
-
-- `easytier/src/common/network.rs` 中 `collect_interfaces_windows()` 在
-  `network-interface` crate 失败时的回退；
-- `easytier/src/tunnel/netfilter/mod.rs` 中 `netfilter::pnet::PnetTun` 在 WinDivert 失败时的回退。
-
-### 8.2 采取的方案 / What Was Done
-
-**没有采用**"关闭 `pnet` 默认 feature"这一最初设想的路径：那会连
-`pnet::datalink::interfaces()` 一起去掉，从而删掉上述两条回退路径，属于以功能退化
-换取合规。改为只修改链接方式、不改变可用能力：
-
-- 补丁：`patches/pnet_datalink-0.35.0-no-npcap.patch`（随源码公开）。
-  它把那些 extern 函数改为按需经 `LoadLibraryA` / `GetProcAddress` **懒解析**，
-  缺库时退化为其文档化的失败返回值（空句柄 / `FALSE`），调用方原有的
-  `io::Error::last_os_error()` 处理路径不变；系统装有 Npcap 时行为完全一致。
-- 补丁另修正一处会致命的降级缺陷：上游 `interfaces()` 在
-  `PacketGetAdapterNames` 两次失败后 `panic!`。EasyTier 的 release profile 为
-  `panic = "abort"`，上游用 `catch_unwind` 包裹该调用也拦不住，因此缺库时
-  **任何一次接口枚举都会终止进程**。改为返回未经 pcap 过滤的接口列表——
-  适配器列表本身来自 iphlpapi 的 `GetAdaptersInfo`（始终可用），
-  `PacketGetAdapterNames` 仅用于取 pcap 可见子集做过滤。
-- 重建脚本：`scripts/build-easytier-npcap-free.ps1`。它克隆 EasyTier v2.5.0
-  （同一 commit `88a45d11`，**不涉及版本升级**）、应用上述补丁、构建，并在构建后
-  **解析产物 PE 导入表作为硬门槛**：只要还出现 `packet`/`pcap` 就中止，
-  避免"构建成功但依赖仍在"。
-
-因此 Windows 端的 `easytier-core.exe` / `easytier-cli.exe` 现在是**经修改的构建**
-（见 §1 表格"是否修改"列）。依 LGPL-3.0，对应源码与补丁均已随本仓库公开。
-
-### 8.3 验证记录 / Verification
-
-针对 v2.5.0 / commit `88a45d115670631dfe6a05ba192387d615ddb95b` 的重建产物：
-
-| 产物 | SHA-256 | 导入表含 `packet.dll` |
-| --- | --- | --- |
-| `easytier-core.exe` | `B6418DE6BDA2D63A408F6A8802809BFACB460ED35F86A374F02083A7825B89D2` | 否（官方构建为"是"） |
-| `easytier-cli.exe` | `7D9A9FE3899816B2356D6C0219CE504732C3125B03449911B9F0438048B93376` | 否 |
-
-在**不含** `Packet.dll` 的目录中实测（仅 `easytier-core.exe`、`easytier-cli.exe`、
-`wintun.dll`、`WinDivert64.sys`）：
-
-- `easytier-core.exe --version` / `--help`：退出码 0，输出 `easytier-core 2.5.0-88a45d11~`
-  （`~` 表示工作区含补丁，由 EasyTier 自身的版本串生成逻辑添加）；
-- 以 `--no-tun` 连接公共节点后，`easytier-cli node` / `peer` / `route` 均退出码 0：
-  取到虚拟 IP `10.126.126.1/24`，与公共节点 **p2p 直连**、延迟 243 ms、丢包 0%，
-  路由表正常。作为对照，同一场景在打补丁前会因上述 `panic` 而进程退出。
-
-`Packet.lib`（MSVC 链接期导入库，运行期不需要）此前已停止捆绑，本次一并从
-`scripts/fetch-binaries.ps1` 中彻底移除；`resource_manager.rs` 不再内嵌
-`Packet.dll`，`network_service.rs` 不再向工作目录释放它。
-
-若使用者的系统自行安装了 Npcap，懒解析路径仍会按标准搜索顺序找到它并启用
-pcap 相关回退；这属于用户自行安装，不构成本项目的再分发。
+官方 Windows v2.7.2 的 core 导入 `Packet.dll`。本项目不分发该程序，也不分发 Npcap 文件。
+`scripts/fetch-binaries.ps1` 只从官方压缩包中提取所需驱动和开发用的 Web 工具。
+`scripts/build-easytier-npcap-free.ps1` 校验 tag 指向的提交后，使用 `cargo build --locked`
+和显式特性列表构建 core 与 cli，保留除 `faketcp` 外的默认特性，无需改动上游源码。
+该脚本检查两份 PE 的导入表及版本，发现 `Packet.dll` 或其他 pcap 导入时终止。
+本版 Windows 内核不提供 FakeTCP；普通 TCP、UDP、QUIC 不依赖该特性。
 
 ---
 

@@ -1249,7 +1249,7 @@ export class WebRTCClient {
           // 收到 pong 响应（上方已重置超时，这里仅用于明确分支）
           break;
 
-        case 'register-success':
+        case 'register-success': {
           // 注册成功
           if (
             !sourceSocket ||
@@ -1345,6 +1345,7 @@ export class WebRTCClient {
             });
           }
           break;
+        }
 
         case 'chat-token-rotated':
           {
@@ -1391,7 +1392,7 @@ export class WebRTCClient {
           }
           break;
 
-        case 'host-changed':
+        case 'host-changed': {
           // 房主变更
           const changedHostId = message.hostId;
           if (!isSafeIdentifier(changedHostId) || !this.isKnownPlayer(changedHostId)) break;
@@ -1407,8 +1408,9 @@ export class WebRTCClient {
           console.log('👑 房主变更');
           this.onHostChangedCallback?.(changedHostId);
           break;
+        }
 
-        case 'player-mute-changed':
+        case 'player-mute-changed': {
           // 禁言状态变化
           const mutedPlayerId = message.playerId;
           if (!this.isKnownPlayer(mutedPlayerId) || typeof message.muted !== 'boolean')
@@ -1416,12 +1418,13 @@ export class WebRTCClient {
           console.log('🔇 禁言状态变化');
           this.applyHostMute(mutedPlayerId, message.muted);
           break;
+        }
 
-        case 'lobby-options-changed':
+        case 'lobby-options-changed': {
           // 大厅选项变化
           if (typeof message.isPublic !== 'boolean') break;
           const changedMaxPlayers =
-            message.maxPlayers == null
+            message.maxPlayers === null || message.maxPlayers === undefined
               ? null
               : typeof message.maxPlayers === 'number' && Number.isSafeInteger(message.maxPlayers)
                 ? Math.max(1, Math.min(100_000, message.maxPlayers))
@@ -1429,8 +1432,9 @@ export class WebRTCClient {
           console.log('⚙️ 大厅选项变化');
           this.onLobbyOptionsChangedCallback?.(changedMaxPlayers, message.isPublic);
           break;
+        }
 
-        case 'kicked':
+        case 'kicked': {
           // 被房主踢出
           const kickReason = sanitizeUntrustedText(message.reason, MAX_ANNOUNCEMENT_LENGTH).trim();
           console.warn('👢 被房主移出大厅');
@@ -1450,8 +1454,9 @@ export class WebRTCClient {
           }
           this.onKickedCallback?.(kickReason || '你已被房主移出大厅');
           break;
+        }
 
-        case 'players-list':
+        case 'players-list': {
           // 收到当前在线玩家列表
           if (!Array.isArray(message.players)) {
             console.warn('⚠️ 收到无效的玩家列表，忽略');
@@ -1670,8 +1675,9 @@ export class WebRTCClient {
 
           // HTTP模式：不需要广播共享列表，客户端直接通过HTTP API查询
           break;
+        }
 
-        case 'player-joined':
+        case 'player-joined': {
           // 有新玩家加入
           const joinedPlayerId = message.playerId;
           const joinedPlayerName =
@@ -1804,8 +1810,9 @@ export class WebRTCClient {
             this.schedulePeerReconnect(joinedPlayerId, 'initial-offer-timeout', 30000);
           }
           break;
+        }
 
-        case 'player-left':
+        case 'player-left': {
           // 有玩家离开（增加短时断线缓冲，避免误报提示音）
           const leftPlayerId = message.playerId;
           if (leftPlayerId) {
@@ -1833,6 +1840,7 @@ export class WebRTCClient {
             break;
           }
           break;
+        }
 
         case 'offer':
           // 收到 offer
@@ -1852,7 +1860,7 @@ export class WebRTCClient {
           await this.handleWebSocketIceCandidate(message);
           break;
 
-        case 'voice-reconnect':
+        case 'voice-reconnect': {
           // 对方点击了「语音重连」：这里只负责拆掉与他的旧连接（不移除玩家本身），
           // 随后由对方作为发起方送来全新的 Offer 完成重建。
           // 必须双端同时拆掉旧连接，否则一端沿用旧 PeerConnection 会因指纹/ufrag
@@ -1872,8 +1880,9 @@ export class WebRTCClient {
             this.schedulePeerReconnect(reconnectPlayerId, 'remote-recovery-timeout', 30000);
           }
           break;
+        }
 
-        case 'status-update':
+        case 'status-update': {
           // 收到状态更新
           const statusPlayerId = message.clientId;
           if (!this.isKnownPlayer(statusPlayerId, false) || typeof message.micEnabled !== 'boolean')
@@ -1881,8 +1890,9 @@ export class WebRTCClient {
           console.log('📢 收到状态更新');
           this.onStatusUpdateCallback?.(statusPlayerId, message.micEnabled);
           break;
+        }
 
-        case 'chat-message':
+        case 'chat-message': {
           // 收到聊天消息
           const chatPlayerId = message.playerId;
           const chatPlayerName = sanitizeUntrustedText(message.playerName, 64).trim();
@@ -1901,6 +1911,7 @@ export class WebRTCClient {
             this.onChatMessageCallback(chatPlayerId, chatPlayerName, chatContent, chatTimestamp);
           }
           break;
+        }
 
         case 'file-share-list':
           // 收到文件共享列表更新

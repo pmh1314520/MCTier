@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepare verified EasyTier Mach-O binaries for a macOS build.
 #
-# EasyTier v2.5.0 does not have a verified macOS asset in this repository's
+# EasyTier v2.7.2 does not have a verified macOS asset in this repository's
 # release metadata. This script intentionally does not download Linux ELF
 # binaries or guess an upstream URL. Place binaries built from the pinned
 # EasyTier source into the target directory, then run this script to validate
@@ -36,7 +36,7 @@ for binary in "${CORE}" "${CLI}"; do
     *) fail "${binary} 不是目标架构的可执行 Mach-O 文件: ${description}" ;;
   esac
   version_output="$("${binary}" --version 2>&1)" || fail "${binary} --version 执行失败"
-  [[ "${version_output}" == *"2.5.0"* ]] || fail "${binary} EasyTier 版本不是 2.5.0: ${version_output}"
+  [[ "${version_output}" == *"2.7.2"* ]] || fail "${binary} EasyTier 版本不是 2.7.2: ${version_output}"
   chmod 0755 "${binary}"
   printf '[OK] %s: %s; %s\n' "${binary}" "${description}" "${version_output}"
 done

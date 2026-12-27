@@ -223,7 +223,7 @@ export const GameHudOverlay: React.FC = () => {
                 ) : null}
                 <span className="hud-ping" style={{ color: pingColor(p.ping) }}>
                   {p.ping === null || p.ping === undefined
-                    ? tl('不可达', 'unreachable')
+                    ? tl('暂无延迟数据', 'No RTT')
                     : `${p.ping}ms`}
                   {p.loss > 0 && typeof p.ping === 'number' ? ` · ${p.loss}%` : ''}
                 </span>
