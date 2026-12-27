@@ -148,8 +148,26 @@ jobs:
       - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: MCTier-MacOS/src-tauri
-      - name: Install build tools (cmake / protobuf)
-        run: brew install cmake protobuf
+      # The Intel runner can spend most of the job rebuilding Homebrew protobuf.
+      # Use the same pinned compiler on both architectures, with its own headers.
+      - name: Prepare cmake and pinned universal protoc (macOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v cmake >/dev/null || brew install cmake
+          cmake --version
+          version=36.2
+          digest=83d0dc80672f53486f54299bca6177159f9cad1fd54d4d3143eeea53c4423e1b
+          zip="${RUNNER_TEMP}/protoc-${version}-osx-universal_binary.zip"
+          dir="${RUNNER_TEMP}/protoc-${version}"
+          curl -fsSL --retry 3 --max-time 120 "https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-osx-universal_binary.zip" -o "$zip"
+          echo "$digest  $zip" | shasum -a 256 -c -
+          ditto -x -k "$zip" "$dir"
+          test -f "$dir/include/google/protobuf/descriptor.proto"
+          test "$("$dir/bin/protoc" --version)" = "libprotoc $version"
+          echo "$dir/bin" >> "$GITHUB_PATH"
+          echo "PROTOC=$dir/bin/protoc" >> "$GITHUB_ENV"
+          echo "PROTOC_INCLUDE=$dir/include" >> "$GITHUB_ENV"
       - name: Build DMG
         # 脚本内含 EasyTier 源码构建、npm ci、测试与 tauri build
         working-directory: MCTier-MacOS
