@@ -5,9 +5,7 @@ import android.content.Intent
 import android.media.projection.MediaProjection
 import android.os.Handler
 import android.os.Looper
-import android.util.DisplayMetrics
 import android.util.Log
-import android.view.WindowManager
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -117,6 +115,7 @@ class ScreenShareController(
             sharingShareId?.let { shareId -> value?.invoke(shareId, captureContentVisible) }
         }
 
+    private var stopDisplayWatch: (() -> Unit)? = null
     private var screenCapturer: ScreenCapturerAndroid? = null
     private var videoSource: VideoSource? = null
     private var localVideoTrack: VideoTrack? = null
@@ -523,18 +522,25 @@ class ScreenShareController(
         routeVersion = 0
         return runCatching {
             captureContentVisible = true
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getMetrics(metrics)
-            // 等比缩放而不是两个维度各自截断，避免画面被拉伸。
-            // “单个应用”采集的真实尺寸由 onCapturedContentResize 再纠正一次。
-            val (width, height) = captureQuality.dimensions(metrics.widthPixels, metrics.heightPixels)
+            val display = context.screenPixels()
+            val (width, height) = captureQuality.dimensions(display.first, display.second)
             val helper = SurfaceTextureHelper.create("MCTierScreenCapture", eglBase.eglBaseContext)
             surfaceHelper = helper
             val source = factory.createVideoSource(true)
             // MediaProjection follows display updates; also limit frames before encoding.
             source.adaptOutputFormat(width, height, captureQuality.frameRate)
             videoSource = source
+            var format = width to height
+            fun resize(w: Int, h: Int) {
+                if (sharingShareId != shareId || videoSource !== source || w <= 0 || h <= 0) return
+                val next = captureQuality.dimensions(w, h)
+                if (next == format) return
+                runCatching {
+                    screenCapturer?.changeCaptureFormat(next.first, next.second, captureQuality.frameRate)
+                    source.adaptOutputFormat(next.first, next.second, captureQuality.frameRate)
+                    format = next
+                }.onFailure { Log.w(TAG, "Screen resize failed", it) }
+            }
             val capturer = ScreenCapturerAndroid(permissionData, object : MediaProjection.Callback() {
                 override fun onStop() {
                     mainHandler.post {
@@ -559,16 +565,7 @@ class ScreenShareController(
                 // “单个应用”采集区域的尺寸与整屏不同，且会随应用窗口变化（分屏/自由窗口）。
                 // 不跟随调整的话，编码分辨率与实际内容不匹配，观看端会看到黑边或拉伸。
                 override fun onCapturedContentResize(contentWidth: Int, contentHeight: Int) {
-                    mainHandler.post {
-                        if (sharingShareId != shareId) return@post
-                        val (targetWidth, targetHeight) = captureQuality.dimensions(contentWidth, contentHeight)
-                        Log.i(TAG, "Captured content resized: ${contentWidth}x$contentHeight -> ${targetWidth}x$targetHeight")
-                        runCatching {
-                            videoSource?.adaptOutputFormat(targetWidth, targetHeight, captureQuality.frameRate)
-                            screenCapturer?.changeCaptureFormat(targetWidth, targetHeight, captureQuality.frameRate)
-                        }
-                            .onFailure { Log.w(TAG, "changeCaptureFormat failed: ${it.message}") }
-                    }
+                    mainHandler.post { resize(contentWidth, contentHeight) }
                 }
             })
             screenCapturer = capturer
@@ -579,6 +576,7 @@ class ScreenShareController(
             sourceFrameSequences[shareId] = AtomicLong(0L)
             localFrameProbe = VideoSink { sourceFrameSequences.computeIfAbsent(shareId) { AtomicLong(0L) }.incrementAndGet() }.also { localVideoTrack?.addSink(it) }
             sharingShareId = shareId
+            stopDisplayWatch = context.watchLegacyScreenSize(display, ::resize)
             Log.i(TAG, "Screen capture started: ${width}x$height")
             true
         }.onFailure {
@@ -793,6 +791,8 @@ class ScreenShareController(
             pendingOffers.keys.filter { it.startsWith("$currentShareId|") }.forEach(pendingOffers::remove)
             pendingIce.removeWhere { it.contains("$currentShareId|") }
         }
+        stopDisplayWatch?.invoke()
+        stopDisplayWatch = null
         runCatching { screenCapturer?.stopCapture() }
         screenCapturer?.dispose()
         screenCapturer = null

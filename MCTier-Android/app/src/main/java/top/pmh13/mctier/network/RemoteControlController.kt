@@ -3,9 +3,7 @@ package top.pmh13.mctier.network
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjection
-import android.util.DisplayMetrics
 import android.util.Log
-import android.view.WindowManager
 import org.json.JSONArray
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
@@ -90,8 +88,9 @@ class RemoteControlController(
     )
 
     // 真实屏幕尺寸（把归一化坐标 0..1 映射为像素）
-    private var screenW = 1080f
-    private var screenH = 1920f
+    @Volatile private var displaySize = 1080 to 1920
+    private var stopDisplayWatch: (() -> Unit)? = null
+    private val resizeHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     // 触摸手势状态
     private var isDown = false
@@ -169,16 +168,6 @@ class RemoteControlController(
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
             .createPeerConnectionFactory()
-    }
-
-    private fun updateScreenSize() {
-        runCatching {
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
-            screenW = metrics.widthPixels.toFloat().coerceAtLeast(1f)
-            screenH = metrics.heightPixels.toFloat().coerceAtLeast(1f)
-        }
     }
 
     // ========================= 信令路由 =========================
@@ -467,7 +456,6 @@ class RemoteControlController(
         sessionId = sid
         controllerId = fromId
         controllerName = pending.controllerName
-        updateScreenSize()
         captureQuality = quality.normalized()
         startCapture(projectionData, sid)
         if (localVideoTrack == null) {
@@ -481,24 +469,30 @@ class RemoteControlController(
     private fun startCapture(permissionData: Intent, expectedSessionId: String) {
         runCatching {
             val quality = captureQuality
-            val (width, height) = quality.dimensions(screenW.toInt(), screenH.toInt())
+            val display = context.screenPixels()
+            displaySize = display
+            val (width, height) = quality.dimensions(display.first, display.second)
             val helper = SurfaceTextureHelper.create("MCTierRcCapture", eglBase.eglBaseContext)
             surfaceHelper = helper
             val source = factory.createVideoSource(true)
             source.adaptOutputFormat(width, height, quality.frameRate)
             videoSource = source
+            var format = width to height
+            fun resize(w: Int, h: Int) {
+                if (sessionId != expectedSessionId || role != "controlled" || videoSource !== source || w <= 0 || h <= 0) return
+                displaySize = context.screenPixels()
+                val next = quality.dimensions(w, h)
+                if (next == format) return
+                runCatching {
+                    capturer?.changeCaptureFormat(next.first, next.second, quality.frameRate)
+                    source.adaptOutputFormat(next.first, next.second, quality.frameRate)
+                    format = next
+                }.onFailure { Log.w(TAG, "Remote screen resize failed", it) }
+            }
             val cap = ScreenCapturerAndroid(permissionData, object : MediaProjection.Callback() {
                 override fun onCapturedContentResize(contentWidth: Int, contentHeight: Int) {
-                    watchdog.post {
-                        if (sessionId != expectedSessionId || role != "controlled" || videoSource !== source) return@post
-                        if (contentWidth <= 0 || contentHeight <= 0) return@post
-                        updateScreenSize()
-                        val (w, h) = quality.dimensions(contentWidth, contentHeight)
-                        runCatching {
-                            source.adaptOutputFormat(w, h, quality.frameRate)
-                            capturer?.changeCaptureFormat(w, h, quality.frameRate)
-                        }.onFailure { Log.w(TAG, "Remote screen resize failed", it) }
-                    }
+                    // Watchdog cancellation must not discard an orientation update.
+                    resizeHandler.post { resize(contentWidth, contentHeight) }
                 }
 
                 override fun onStop() {
@@ -509,6 +503,7 @@ class RemoteControlController(
             capturer = cap
             cap.initialize(helper, context, source.capturerObserver)
             cap.startCapture(width, height, quality.frameRate)
+            stopDisplayWatch = context.watchLegacyScreenSize(display, ::resize)
             localVideoTrack = factory.createVideoTrack("rc-screen-$localPlayerId", source)
             Log.i(TAG, "远控屏幕采集已启动 ${width}x$height")
         }.onFailure { Log.e(TAG, "远控屏幕采集失败: ${it.message}", it) }
@@ -721,8 +716,9 @@ class RemoteControlController(
     }
 
     private fun px(ev: org.json.JSONObject): Pair<Float, Float> {
-        val x = ev.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f) * screenW
-        val y = ev.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f) * screenH
+        val (width, height) = displaySize
+        val x = ev.optDouble("x", 0.0).toFloat().coerceIn(0f, 1f) * (width - 1)
+        val y = ev.optDouble("y", 0.0).toFloat().coerceIn(0f, 1f) * (height - 1)
         return x to y
     }
 
@@ -745,6 +741,7 @@ class RemoteControlController(
 
     private fun injectScroll(dy: Float) {
         val svc = MctierAccessibilityService.instance ?: return
+        val (screenW, screenH) = displaySize
         val cx = screenW / 2f
         val cy = screenH / 2f
         // 滚轮向上(dy>0)看上方内容 → 手指下滑；向下 → 手指上滑
@@ -771,6 +768,9 @@ class RemoteControlController(
         inputChannelOut = null
         runCatching { pc?.close() }
         pc = null
+        stopDisplayWatch?.invoke()
+        stopDisplayWatch = null
+        resizeHandler.removeCallbacksAndMessages(null)
         runCatching { capturer?.stopCapture() }
         runCatching { capturer?.dispose() }
         capturer = null

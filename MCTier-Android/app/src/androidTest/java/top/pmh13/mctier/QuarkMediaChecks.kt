@@ -304,6 +304,13 @@ internal class QuarkMediaChecks(private val test: Instrumentation) {
                 while (buffer.hasRemaining()) buffer.put(value.toByte())
             }
         }
+        // Magenta edge bands reveal aspect-fill cropping even when the centre is green.
+        for (row in 0 until 360) for (column in 0 until 640) {
+            if (row in 14..345 && column in 14..625) continue
+            frame.dataY.put(row * frame.strideY + column, 106.toByte())
+            frame.dataU.put(row / 2 * frame.strideU + column / 2, 202.toByte())
+            frame.dataV.put(row / 2 * frame.strideV + column / 2, 222.toByte())
+        }
         try {
             top.pmh13.mctier.network.RemoteControlController::class.java.getDeclaredField("controllerVideoTrack").apply { isAccessible = true }.set(controller, track)
             controllerField.set(repository, controller)
@@ -329,6 +336,28 @@ internal class QuarkMediaChecks(private val test: Instrumentation) {
             val output = File(test.targetContext.getExternalFilesDir(null), "media-checks").apply { mkdirs() }
             File(output, "remote-frame.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             val pixel = bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+            val bounds = android.graphics.Rect()
+            test.runOnMainSync {
+                fun surface(view: android.view.View): android.view.SurfaceView? {
+                    if (view is android.view.SurfaceView) return view
+                    if (view is android.view.ViewGroup) for (i in 0 until view.childCount) {
+                        surface(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                val video = requireNotNull(surface(host.window.decorView))
+                check(video.getGlobalVisibleRect(bounds))
+                check(bounds.width() == video.width && bounds.height() == video.height)
+                check(kotlin.math.abs(video.width * 9 - video.height * 16) <= 16) { "Unfitted surface: $bounds" }
+            }
+            for (x in listOf(bounds.left + bounds.width() / 100, bounds.right - bounds.width() / 100 - 1)) {
+                for (y in listOf(bounds.top + bounds.height() / 100, bounds.bottom - bounds.height() / 100 - 1)) {
+                    val corner = bitmap.getPixel(x, y)
+                    check(android.graphics.Color.red(corner) > 155 && android.graphics.Color.blue(corner) > 155) {
+                        "Cropped video corner $x,$y in $bounds: ${Integer.toHexString(corner)}"
+                    }
+                }
+            }
             bitmap.recycle()
             check(android.graphics.Color.green(pixel) > 180 && android.graphics.Color.red(pixel) < 80) { "Video surface is black/covered: center=${Integer.toHexString(pixel)}" }
         } finally {

@@ -6,6 +6,9 @@ import { tl } from '../../i18n';
 import { remoteControlService } from '../../services/remoteControl/RemoteControlService';
 import { codeToVk } from '../../services/remoteControl/keymap';
 import { RelativePointer } from '../../services/remoteControl/relativePointer';
+import { createPortal } from 'react-dom';
+import { AbsolutePointer, videoPoint } from '../../services/remoteControl/absolutePointer';
+import { ScreenTools } from '../ScreenViewer/ScreenTools';
 import './RemoteControl.css';
 
 /**
@@ -30,9 +33,11 @@ export const RemoteControl: React.FC = () => {
   const [gameMouse, setGameMouse] = useState(false);
   const [pointerLocked, setPointerLocked] = useState(false);
   const gameMouseRef = useRef(false);
+  const absolutePointer = useRef(new AbsolutePointer(event => remoteControlService.sendInput(event)));
   const relativePointer = useRef(new RelativePointer(event => remoteControlService.sendInput(event)));
   const pressedKeys = useRef(new Map<string, { code: number; extended: boolean }>());
   const releaseInputs = useCallback(() => {
+    absolutePointer.current.release();
     relativePointer.current.release();
     for (const key of pressedKeys.current.values()) remoteControlService.sendInput({ kind: 'keyup', ...key });
     pressedKeys.current.clear();
@@ -72,32 +77,21 @@ export const RemoteControl: React.FC = () => {
     if (document.pointerLockElement === surfaceRef.current) document.exitPointerLock();
   };
 
-  // ===== 计算指针在远程屏幕中的归一化坐标（object-fit: contain 信箱映射） =====
-  const toNormalized = useCallback((clientX: number, clientY: number): { x: number; y: number } | null => {
-    const surface = surfaceRef.current;
+  const toNormalized = useCallback((clientX: number, clientY: number, drag = false) => {
     const video = videoRef.current;
-    if (!surface || !video || !video.videoWidth || !video.videoHeight) return null;
-    const rect = surface.getBoundingClientRect();
-    const cw = rect.width;
-    const ch = rect.height;
-    const vidRatio = video.videoWidth / video.videoHeight;
-    const boxRatio = cw / ch;
-    let contentW = cw, contentH = ch, offX = 0, offY = 0;
-    if (vidRatio > boxRatio) {
-      // 视频更宽，左右占满，上下留黑边
-      contentW = cw;
-      contentH = cw / vidRatio;
-      offY = (ch - contentH) / 2;
-    } else {
-      contentH = ch;
-      contentW = ch * vidRatio;
-      offX = (cw - contentW) / 2;
-    }
-    const px = clientX - rect.left - offX;
-    const py = clientY - rect.top - offY;
-    if (px < 0 || py < 0 || px > contentW || py > contentH) return null;
-    return { x: px / contentW, y: py / contentH };
+    return video && videoPoint(video.getBoundingClientRect(), video.videoWidth, video.videoHeight, clientX, clientY, drag);
   }, []);
+
+  useEffect(() => {
+    if (!controllerStream) return;
+    const release = (e: MouseEvent) => {
+      if (!gameMouseRef.current && absolutePointer.current.dragging) {
+        absolutePointer.current.up(e.button, toNormalized(e.clientX, e.clientY, true));
+      }
+    };
+    window.addEventListener('mouseup', release, true);
+    return () => window.removeEventListener('mouseup', release, true);
+  }, [controllerStream, toNormalized]);
 
   // ===== 监听服务事件 =====
   useEffect(() => {
@@ -238,6 +232,9 @@ export const RemoteControl: React.FC = () => {
   useEffect(() => {
     if (!controllerStream) return;
     const onKey = (e: KeyboardEvent) => {
+      // Local toolbar activation and keyboard navigation never go to the peer.
+      if (e.target instanceof Element && e.target.closest('.screen-tools')) return;
+      if (e.code === 'Tab' && !gameMouseRef.current && e.target !== surfaceRef.current) return;
       // Escape belongs to the local pointer lock, never the remote game.
       if (gameMouseRef.current && (e.code === 'Escape' || document.pointerLockElement !== surfaceRef.current)) return;
       const vk = codeToVk(e.code);
@@ -266,10 +263,12 @@ export const RemoteControl: React.FC = () => {
       if (document.pointerLockElement === surfaceRef.current) relativePointer.current.move(e.movementX, e.movementY);
       return;
     }
-    const n = toNormalized(e.clientX, e.clientY);
-    if (n) remoteControlService.sendInput({ kind: 'move', x: n.x, y: n.y });
+    absolutePointer.current.move(toNormalized(e.clientX, e.clientY, absolutePointer.current.dragging));
   };
-  const onMouseDown = (e: React.MouseEvent) => {
+  const onMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const n = toNormalized(e.clientX, e.clientY);
+    if (!n && !pointerLocked) return;
+    e.currentTarget.focus({ preventScroll: true });
     if (gameMouseRef.current) {
       e.preventDefault();
       if (document.pointerLockElement === surfaceRef.current) relativePointer.current.button(e.button, true);
@@ -280,23 +279,21 @@ export const RemoteControl: React.FC = () => {
       }
       return;
     }
-    const n = toNormalized(e.clientX, e.clientY);
-    if (n) remoteControlService.sendInput({ kind: 'down', button: e.button, x: n.x, y: n.y });
+    absolutePointer.current.down(e.button, n);
   };
   const onMouseUp = (e: React.MouseEvent) => {
     if (gameMouseRef.current) {
       if (document.pointerLockElement === surfaceRef.current) relativePointer.current.button(e.button, false);
       return;
     }
-    const n = toNormalized(e.clientX, e.clientY);
-    if (n) remoteControlService.sendInput({ kind: 'up', button: e.button, x: n.x, y: n.y });
   };
   const onWheel = (e: React.WheelEvent) => {
+    if (!gameMouseRef.current && !toNormalized(e.clientX, e.clientY)) return;
     if (gameMouseRef.current && document.pointerLockElement !== surfaceRef.current) return;
     remoteControlService.sendInput({ kind: 'wheel', dx: -e.deltaX / 100, dy: -e.deltaY / 100 });
   };
 
-  const stop = () => remoteControlService.stopControl();
+  const stop = () => { releaseInputs(); remoteControlService.stopControl(); };
 
   return (
     <>
@@ -319,22 +316,20 @@ export const RemoteControl: React.FC = () => {
       )}
 
       {/* 控制端：全屏控制窗 */}
-      {controllerStream && (
+      {controllerStream && createPortal(
         <div className="rc-viewer">
-          <div className="rc-viewer-bar">
-            <span className="rc-viewer-title">
-              {tl(`正在控制 ${controllerPeer} 的设备`, `Controlling ${controllerPeer}'s device`)}
-            </span>
+          <ScreenTools remote active={gameMouse} onOpen={releaseInputs} onStop={stop}
+            title={tl(`正在控制 ${controllerPeer} 的设备`, `Controlling ${controllerPeer}'s device`)}>
             <span className="rc-viewer-hint">
               {gameMouse ? (pointerLocked ? tl('游戏鼠标已锁定 · Esc 释放鼠标', 'Game mouse locked · Esc to release') : tl('点击画面锁定鼠标 · 适用于 Minecraft 等 3D 游戏（双方需 3.8.0）', 'Click video to lock · For 3D games (both peers need 3.8.0)')) : tl('鼠标键盘将直接操作对方设备', 'Your mouse & keyboard control the remote device')}
             </span>
             <button className="rc-game-mouse" aria-pressed={gameMouse} onClick={toggleGameMouse}>
               {gameMouse ? tl('切回桌面鼠标', 'Desktop mouse') : tl('游戏鼠标', 'Game mouse')}
             </button>
-            <button className="rc-viewer-stop" onClick={stop}>{tl('结束', 'End')}</button>
-          </div>
+          </ScreenTools>
           <div
             className="rc-surface"
+            tabIndex={-1}
             ref={surfaceRef}
             onMouseMove={onMouseMove}
             onMouseDown={onMouseDown}
@@ -342,9 +337,9 @@ export const RemoteControl: React.FC = () => {
             onWheel={onWheel}
             onContextMenu={(e) => e.preventDefault()}
           >
-            <video ref={videoRef} className="rc-video" autoPlay playsInline muted />
+            <video ref={videoRef} className="rc-video" onResize={() => absolutePointer.current.release()} autoPlay playsInline muted />
           </div>
-        </div>
+        </div>, document.body
       )}
     </>
   );

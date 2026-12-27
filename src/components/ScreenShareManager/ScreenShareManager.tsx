@@ -10,6 +10,8 @@ import { ScreenShareIcon, InfoIcon } from '../icons';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
 import type { ScreenShare } from '../../types';
+import { createPortal } from 'react-dom';
+import { ScreenTools } from '../ScreenViewer/ScreenTools';
 import './ScreenShareManager.css';
 
 // Keep dropdowns in the modal's stacking context, above its high-z-index mask.
@@ -50,7 +52,9 @@ export const ScreenShareManager: React.FC = () => {
     if (!viewingShareId) return;
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      if (document.querySelector('.rc-viewer, .screen-tools-menu')) return;
       event.preventDefault();
+      event.stopPropagation();
       void handleStopViewing();
     };
     window.addEventListener('keydown', handleEscape, true);
@@ -284,7 +288,7 @@ export const ScreenShareManager: React.FC = () => {
   return (
     <div className="screen-share-manager">
       {/* 全屏视频播放器 */}
-      <AnimatePresence>
+      {createPortal(<AnimatePresence>
         {viewingShareId && (
           <motion.div
             className="fullscreen-viewer"
@@ -293,35 +297,10 @@ export const ScreenShareManager: React.FC = () => {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.3 }}
           >
-            <div className="viewer-controls-bar">
-              <div className="viewer-info-text">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-                  <line x1="8" y1="21" x2="16" y2="21" />
-                  <line x1="12" y1="17" x2="12" y2="21" />
-                </svg>
-                <span>
-                  {tl(
-                    `${activeShares.find(s => s.id === viewingShareId)?.playerName || '未知玩家'} 的屏幕`,
-                    `${activeShares.find(s => s.id === viewingShareId)?.playerName || 'Unknown Player'}'s screen`,
-                  )}
-                </span>
-              </div>
-              
-              <motion.button
-                className="stop-viewing-btn"
-                onClick={handleStopViewing}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                title={tl('停止查看', 'Stop watching')}
-              >
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </motion.button>
-            </div>
-            
+            <ScreenTools onStop={handleStopViewing} title={tl(
+              `${activeShares.find(s => s.id === viewingShareId)?.playerName || '未知玩家'} 的屏幕`,
+              `${activeShares.find(s => s.id === viewingShareId)?.playerName || 'Unknown Player'}'s screen`,
+            )} />
             <video
               ref={videoRef}
               className="fullscreen-video"
@@ -340,7 +319,7 @@ export const ScreenShareManager: React.FC = () => {
             )}
           </motion.div>
         )}
-      </AnimatePresence>
+      </AnimatePresence>, document.body)}
 
       {/* 共享列表 */}
       <div className="screen-share-list">

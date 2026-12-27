@@ -21,7 +21,7 @@ android {
         testInstrumentationRunner = "top.pmh13.mctier.PeerUiInstrumentation"
         minSdk = 26
         targetSdk = 36
-        versionCode = 121
+        versionCode = 122
         versionName = "3.11.0-android"
         ndk {
             // The bundled LocalVQE engine is currently built for the primary
@@ -196,6 +196,7 @@ val jvmSecurityHardeningTest by tasks.registering(JavaExec::class) {
         fileTree("${gradle.gradleUserHomeDir}/caches/modules-2/files-2.1/org.hamcrest/hamcrest-core") { include("**/*.jar") },
     )
     mainClass.set("org.junit.runner.JUnitCore")
+    args("top.pmh13.mctier.network.ChatDeliveryTest")
     args("top.pmh13.mctier.network.LobbyAddressTest")
     args("top.pmh13.mctier.network.EasyTierConfigTest")
     args("top.pmh13.mctier.network.PeerQualityTest")
@@ -205,6 +206,7 @@ val jvmSecurityHardeningTest by tasks.registering(JavaExec::class) {
     args("top.pmh13.mctier.network.QuarkContributionLedgerTest")
     args("top.pmh13.mctier.network.SignalingRegistrationTest")
     args("top.pmh13.mctier.ui.ChatMediaLayoutTest")
+    args("top.pmh13.mctier.ui.ScreenViewportTest")
     args("top.pmh13.mctier.ui.ThemeContrastTest")
     args("top.pmh13.mctier.ui.StartupVersionStageTest")
     args("top.pmh13.mctier.network.PeerPreferencesTest")
