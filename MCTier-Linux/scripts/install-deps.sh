@@ -23,6 +23,13 @@ fi
 # 运行期依赖：polkit（pkexec 授权）、libcap2-bin（setcap/getcap）、PipeWire 的 PulseAudio 兼容层。
 BUILD_PACKAGES=(
   build-essential
+  git
+  cmake
+  libclang-dev
+  libpcap-dev
+  protobuf-compiler
+  libprotobuf-dev
+  mold
   curl
   wget
   file

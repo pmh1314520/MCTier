@@ -52,9 +52,15 @@ git checkout 2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c
 
 ## 3. 核对源码
 
-MCTier 3.11.0 使用未修改的 EasyTier v2.7.2。请核对 `git rev-parse HEAD` 和 `git status --short`，
-不要对该版本应用为旧版留存的 2.6.0 补丁。若要替换为自定义内核，可在这一阶段修改源码，
-然后在下一步通过 `-EasyTierRoot` 指定本地副本。
+MCTier 3.11.0 使用 v2.7.2 加 `patches/easytier-2.7.2-udp-rejoin.patch`，不使用历史 2.6.0 补丁。默认执行 `MCTier-Android/scripts/build-easytier-jni.ps1` 会在临时目录中准备固定源码并应用补丁。需要 Node.js 22、Git 及上述工具链。
+
+若要自行修改，在 MCTier 仓库根目录运行以下命令，指定一个**不存在**的目标目录。此命令只读取本地源仓库的固定提交，不带入工作区改动。省略最后一个参数可从上游克隆。
+
+```powershell
+node scripts/prepare-easytier.mjs prepare ..\EasyTier-patched ..\EasyTier-main
+```
+
+核对新目录里的 `git diff` 后可自行编辑。下一步只传 `-EasyTierRoot` 时脚本会原样编译指定目录，不重复应用补丁。
 
 ---
 

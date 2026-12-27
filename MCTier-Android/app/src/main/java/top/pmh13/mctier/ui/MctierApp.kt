@@ -6304,12 +6304,12 @@ private fun AboutScreen(onBack: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         L(
-                            "· EasyTier —— LGPL-3.0（v2.7.2，未修改上游源码）\n" +
+                            "· EasyTier —— LGPL-3.0（v2.7.2，包含 UDP 代理重连补丁）\n" +
                                 "· WebRTC —— BSD-3-Clause\n" +
                                 "· LocalVQE —— Apache-2.0；内嵌 GGML —— MIT\n" +
                                 "· GTCRN 模型权重 —— 训练数据含 CC BY 4.0 素材\n" +
                                 "· sherpa-onnx / Zipformer —— 本地语音识别，模型许可见完整声明\n· ZXing —— 二维码；AndroidX WorkManager —— 后台任务\n· OkHttp、NanoHTTPD、AndroidX、Kotlin 等依赖见完整声明",
-                            "· EasyTier — LGPL-3.0 (v2.7.2, unmodified upstream source)\n" +
+                            "· EasyTier — LGPL-3.0 (v2.7.2 with the UDP proxy reconnect patch)\n" +
                                 "· WebRTC — BSD-3-Clause\n" +
                                 "· LocalVQE — Apache-2.0; bundled GGML — MIT\n" +
                                 "· GTCRN model weights — training data includes CC BY 4.0 material\n" +

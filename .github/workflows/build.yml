@@ -63,6 +63,9 @@ jobs:
         run: .\scripts\fetch-binaries.ps1
       - name: Build Npcap-free EasyTier binaries
         run: .\scripts\build-easytier-npcap-free.ps1
+      - name: Check direct and relayed UDP replies after a peer restart (no TUN)
+        timeout-minutes: 6
+        run: python scripts/test-easytier-reconnect.py src-tauri/resources/binaries
       - name: Stage pinned sherpa-onnx archive
         run: |
           $metadata = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
@@ -94,6 +97,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential curl wget file unzip pkg-config \
+            git cmake libclang-dev libpcap-dev protobuf-compiler libprotobuf-dev mold \
             libssl-dev libgtk-3-dev librsvg2-dev patchelf nasm \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             libfuse2t64
@@ -105,8 +109,11 @@ jobs:
       - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
-      - name: Fetch EasyTier Linux binaries
+      - name: Build patched EasyTier Linux binaries
         run: bash MCTier-Linux/scripts/fetch-binaries.sh
+      - name: Check direct and relayed UDP replies after a peer restart (no TUN)
+        timeout-minutes: 6
+        run: python3 scripts/test-easytier-reconnect.py src-tauri/resources/binaries/linux
       - name: Build and bundle (deb + AppImage)
         # 脚本内含 npm ci、类型检查、前端/Rust 测试与 tauri build
         env:
@@ -172,6 +179,9 @@ jobs:
         # 脚本内含 EasyTier 源码构建、npm ci、测试与 tauri build
         working-directory: MCTier-MacOS
         run: bash scripts/build.sh
+      - name: Check direct and relayed UDP replies after a peer restart (no TUN)
+        timeout-minutes: 6
+        run: python3 scripts/test-easytier-reconnect.py MCTier-MacOS/src-tauri/resources/binaries/macos/${{ matrix.arch }}-apple-darwin
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

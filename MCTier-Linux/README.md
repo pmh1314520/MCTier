@@ -6,7 +6,7 @@ MCTier 是虚拟局域网联机工具。Linux 版提供大厅、虚拟组网、�
 
 - 构建脚本面向使用 APT 的 Debian、Ubuntu 及其衍生发行版；其他发行版需要自行安装对应依赖。
 - 需要图形桌面环境、WebKitGTK、可用的 TUN 设备以及 polkit 授权组件。
-- EasyTier 下载脚本支持的架构以 `scripts/fetch-binaries.sh` 为准，请勿混用不同架构的安装包。
+- EasyTier 构建脚本目前支持 Linux x86_64，请勿混用不同架构的安装包。
 - 语音、屏幕共享和远程控制存在平台限制，详见下文。
 
 ## 安装与启动
@@ -44,7 +44,7 @@ bash MCTier-Linux/scripts/fetch-binaries.sh
 bash MCTier-Linux/scripts/build.sh
 ```
 
-依赖安装脚本需要系统授权，但不会代替你安装 Rust 或 Node.js。二进制获取脚本下载固定版本的 EasyTier 并校验 SHA-256；构建脚本安装前端依赖、运行检查和测试，再生成安装包。
+依赖安装脚本需要系统授权，但不会代替你安装 Rust 或 Node.js。`fetch-binaries.sh` 从固定的 EasyTier 2.7.2 源码构建，校验 UDP 代理重连补丁、版本、架构并记录 SHA-256（需要 Git、CMake、libclang、libpcap 开发包、Protobuf 编译器和 mold），不再使用未修补的官方 ZIP；构建脚本安装前端依赖、运行检查和测试，再生成安装包。
 
 产物位于 `src-tauri/target/release/bundle/`。其他构建选项及启动方式：
 
@@ -96,7 +96,7 @@ MCTIER_DEBUG=1 bash MCTier-Linux/scripts/run-linux.sh
 | 路径 | 用途 |
 | --- | --- |
 | `scripts/install-deps.sh` | 安装 APT 系统依赖 |
-| `scripts/fetch-binaries.sh` | 获取并校验 EasyTier |
+| `scripts/fetch-binaries.sh` | 从源码构建并校验 EasyTier |
 | `scripts/build.sh` | 构建、检查与打包 |
 | `scripts/run-linux.sh` | 启动及兼容性环境变量 |
 | `packaging/` | 桌面菜单和 polkit 配置 |

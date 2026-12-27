@@ -10,7 +10,6 @@
 
 set -Eeuo pipefail
 
-EASYTIER_REPO="https://github.com/EasyTier/EasyTier.git"
 EASYTIER_COMMIT="2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c"
 EASYTIER_VERSION="2.7.2"
 
@@ -28,6 +27,8 @@ log() { printf '%s\n' "$*"; }
 source "${SCRIPT_DIR}/toolchain.sh"
 mctier_require_macos_toolchain || exit 1
 
+PREPARE="${ROOT}/../scripts/prepare-easytier.mjs"
+command -v node >/dev/null 2>&1 || fail '缺少 Node.js'
 command -v git >/dev/null 2>&1 || fail '缺少 git'
 command -v cargo >/dev/null 2>&1 || fail '缺少 Rust cargo。请先安装 rustup 和 stable toolchain。'
 command -v rustc >/dev/null 2>&1 || fail '缺少 Rust rustc。请先安装 rustup 和 stable toolchain。'
@@ -89,15 +90,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ -z "${SOURCE_DIR}" ]]; then
-  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mctier-easytier.XXXXXX")"
-  SOURCE_DIR="${WORK_DIR}/easytier"
-  log "克隆 EasyTier 源码: ${EASYTIER_REPO}"
-  git clone --filter=blob:none --no-checkout --quiet -- "${EASYTIER_REPO}" "${SOURCE_DIR}"
-  git -C "${SOURCE_DIR}" checkout --quiet --detach "${EASYTIER_COMMIT}"
-else
-  SOURCE_DIR="$(cd -- "${SOURCE_DIR}" && pwd)"
-fi
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mctier-easytier.XXXXXX")"
+node "${PREPARE}" prepare "${WORK_DIR}/easytier" "${SOURCE_DIR}"
+SOURCE_DIR="${WORK_DIR}/easytier"
 
 [[ -f "${SOURCE_DIR}/Cargo.toml" ]] || fail "不是 EasyTier workspace: ${SOURCE_DIR}"
 actual_commit="$(git -C "${SOURCE_DIR}" rev-parse HEAD)"
@@ -142,6 +137,7 @@ mkdir -p -- "${TARGET_DIR}"
 mv -f -- "${STAGING_DIR}/easytier-core" "${TARGET_DIR}/easytier-core"
 mv -f -- "${STAGING_DIR}/easytier-cli" "${TARGET_DIR}/easytier-cli"
 rmdir -- "${STAGING_DIR}"
+node "${PREPARE}" record "${TARGET_DIR}"
 
 log "完成。EasyTier macOS 二进制已安装到: ${TARGET_DIR}"
 log "下一步: ./scripts/fetch-binaries.sh"

@@ -15,8 +15,8 @@ their licenses, upstream sources, versions and modification status.
 
 | 组件 | 来源 | 版本 | Commit | 许可证 | 是否修改 |
 | --- | --- | --- | --- | --- | --- |
-| EasyTier (Windows / Linux / macOS `easytier-core` / `easytier-cli`) | https://github.com/EasyTier/EasyTier | v2.7.2 | `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c` | LGPL-3.0 | 否 / No（Windows 关闭 faketcp，见 §8） |
-| EasyTier (Android `libeasytier_ffi.so` / `libeasytier_android_jni.so`) | https://github.com/EasyTier/EasyTier | v2.7.2 | `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c` | LGPL-3.0 | 否 / No（见 §5） |
+| EasyTier (Windows / Linux / macOS `easytier-core` / `easytier-cli`) | https://github.com/EasyTier/EasyTier | v2.7.2 | `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c` | LGPL-3.0 | 是 / Yes（UDP 代理重连补丁；Windows 另关闭 faketcp，见 §4、§8） |
+| EasyTier (Android `libeasytier_ffi.so` / `libeasytier_android_jni.so`) | https://github.com/EasyTier/EasyTier | v2.7.2 | `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c` | LGPL-3.0 | 是 / Yes（同一 UDP 代理重连补丁，见 §5） |
 | Wintun (`wintun.dll`) | https://www.wintun.net | 0.14.1 | — | Wintun Prebuilt Binaries License | 否 / No（见 §7） |
 | WinDivert (`WinDivert64.sys`) | https://reqrypt.org/windivert.html | 2.2.2 | — | LGPL-3.0（双许可中所选分支） | 否 / No（见 §7） |
 | LocalVQE (`liblocalvqe.so`，仅 Android 端) | https://github.com/localai-org/LocalVQE | 见 §9 | — | Apache-2.0 | 否 / No（见 §9） |
@@ -83,27 +83,28 @@ LGPL-3.0 要求许可证文本随发行版一同提供，因此两端均**不依
 
 MCTier 启动独立的 `easytier-core` 进程，通过 `easytier-cli` 和回环 RPC 接口读取状态。
 Windows 版使用下列自行构建的文件（见 §8），**不是**上游 ZIP 中的同名程序。
-Linux 使用官方 `easytier-linux-x86_64-v2.7.2.zip`，macOS 在目标架构构建，脚本会输出校验值。
+Linux 与 macOS 在目标架构从同一份已修补的源码构建，由各自的构建脚本记录校验值。以下 Windows 校验值对应本地候选包。
+
+2026-12-27，MCTier 贡献者修改了 `easytier-core/src/gateway/proxy/udp_proxy_engine.rs`：UDP 代理的返回路径按来源节点 ID、来源和目标地址及端口区分。补丁和测试沿用 EasyTier 的 LGPL-3.0 许可。
+All platforms include the MCTier UDP proxy reconnect patch (LGPL-3.0, 2026-12-27); upstream binaries do not contain it.
 
 | 文件 / File | SHA-256 |
 | --- | --- |
-| Windows `easytier-core.exe` | `9611809C635EAA7452B29C5EC7BDF8F4846A172138DB1B1231E239D4A4E35B0C` |
-| Windows `easytier-cli.exe` | `9C9EDD6F26B6FBD54C99F6ECE6DA797BB95E0FE3B0AE3E70B596F887AA634D23` |
-| Linux x86_64 `easytier-core` | `F49CFA5474989EDDAE1BFF258846437FC9CEE2B5D0EA5DBE0343E63C36AA9366` |
-| Linux x86_64 `easytier-cli` | `04C8B19A8C3058B09D6ABBF2B4FDC08F8B17AD75E2B8B256A4E8D9DF7BBEE6B6` |
+| Windows `easytier-core.exe` | `CD804DCAD47031F501B6E1D51B54A28FA483D5490A9DD470B60D9470AACEDD8D` |
+| Windows `easytier-cli.exe` | `0F454344A2F943C5B8D197F3643ED9139B0F06A532CB34C6AEE7AC00C01CCE12` |
 
 ---
 
 ## 5. Android 端 EasyTier 集成 / Android Integration
 
 Android 通过 `com.easytier.jni.EasyTierJNI` 调用随 APK 分发的 arm64-v8a 共享库。
-两个库由同一份上游源码构建。JNI 库编入了 FFI crate，不通过 `DT_NEEDED` 引用单独的 FFI `.so`。
+两个库由 §4 所述同一份已修补的源码构建。JNI 库编入了 FFI crate，不通过 `DT_NEEDED` 引用单独的 FFI `.so`。
 修改 FFI 后应重建并替换**两个**文件。下列校验值对应仓库 `jniLibs` 中的输入文件。
 
 | 文件 / File | SHA-256 |
 | --- | --- |
-| `libeasytier_android_jni.so` | `D71ABA51CFE33F82ADC62E88C2246B80ADC82441AC104F8F571CE1AC9BD3E6E4` |
-| `libeasytier_ffi.so` | `23D5F33C0C2F19B1FD2E5F8C65762EF9660B06C0A22366ED475D816EA7811A74` |
+| `libeasytier_android_jni.so` | `95D0380292FEE3649C6EF013E7718D2CC0250F0D4EB11C4FA74C934DD10AB7B9` |
+| `libeasytier_ffi.so` | `1E13A00D74FAA61E04053C270EEE3D340F80A6590FF3D75BBF629466EE4D1A3A` |
 
 ---
 
@@ -111,8 +112,9 @@ Android 通过 `com.easytier.jni.EasyTierJNI` 调用随 APK 分发的 arm64-v8a 
 
 - [EasyTier v2.7.2 源码](https://github.com/EasyTier/EasyTier/tree/2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c)（所有平台同一提交），[官方发行文件及校验值](https://github.com/EasyTier/EasyTier/releases/tag/v2.7.2)。
 - [MCTier 源码与构建脚本](https://github.com/pmh1314520/MCTier)：Windows `scripts/build-easytier-npcap-free.ps1`，Linux `MCTier-Linux/scripts/fetch-binaries.sh`，macOS `MCTier-MacOS/scripts/build-easytier.sh`。
-- Android：使用 `MCTier-Android/scripts/build-easytier-jni.ps1 -EasyTierRoot <源码目录>`，可按 `docs/android/rebuild-with-modified-easytier.md` 自行修改、重新构建、签名和安装。
-- 旧版本的补丁仅供查阅历史，3.11.0 不使用。编译器版本、构建路径与编译参数可能导致重新构建的二进制校验值不同。
+- Android：默认使用 `MCTier-Android/scripts/build-easytier-jni.ps1`（只传 `-EasyTierRoot` 时按原样构建自定义源码），可按 `docs/android/rebuild-with-modified-easytier.md` 自行修改、重新构建、签名和安装。
+- [MCTier 3.11.0 对应源码与补丁](https://github.com/pmh1314520/MCTier/blob/5f13532c93fa18e8d2c97552cf3c48649f3d53f5/patches/easytier-2.7.2-udp-rejoin.patch)：`patches/easytier-2.7.2-udp-rejoin.patch`，SHA-256 `5963266A814D406C5404EA95F31BDA350C9AE8C64C084087B7CD107BDEB0771A`。可在本版本的 MCTier 仓库根目录执行 `node scripts/prepare-easytier.mjs prepare <新目录>`，自动检出上游固定版本、应用补丁并校验修改后的源码。旧版 2.6.0 补丁不适用于本版。
+- 编译器版本、构建路径与编译参数可能导致重新构建的二进制校验值不同。
 
 ---
 
@@ -155,7 +157,7 @@ WinDivert 属 §3 许可证边界所述的 LGPL 组件，MCTier 自定义协议�
 官方 Windows v2.7.2 的 core 导入 `Packet.dll`。本项目不分发该程序，也不分发 Npcap 文件。
 `scripts/fetch-binaries.ps1` 只从官方压缩包中提取所需驱动和开发用的 Web 工具。
 `scripts/build-easytier-npcap-free.ps1` 校验 tag 指向的提交后，使用 `cargo build --locked`
-和显式特性列表构建 core 与 cli，保留除 `faketcp` 外的默认特性，无需改动上游源码。
+和显式特性列表构建 core 与 cli，保留除 `faketcp` 外的默认特性，源码修改仅为 §4 的 UDP 代理补丁。
 该脚本检查两份 PE 的导入表及版本，发现 `Packet.dll` 或其他 pcap 导入时终止。
 本版 Windows 内核不提供 FakeTCP；普通 TCP、UDP、QUIC 不依赖该特性。
 

@@ -4,7 +4,7 @@
 .DESCRIPTION
     保留上游默认功能，但不编译 MCTier 未使用且会引入 Packet.dll 的 faketcp。
     校验 Git commit、Cargo.lock、PE 导入表和版本后才复制 core / cli。
-    需要 Git、Rust MSVC、protoc、LLVM 和 7-Zip。
+    需要 Node.js、Git、Rust MSVC、protoc、LLVM 和 7-Zip。
 #>
 param(
     # 构建完成后保留临时目录，便于排查构建失败。
@@ -18,7 +18,6 @@ Set-StrictMode -Version Latest
 
 # 与 THIRD_PARTY_NOTICES.md 中登记的版本保持一致；改这里就要同步改那里。
 $EasyTierTag = 'v2.7.2'
-$EasyTierRepo = 'https://github.com/EasyTier/EasyTier.git'
 $EasyTierCommit = '2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c'
 $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $TargetDir = Join-Path $RepoRoot 'src-tauri\resources\binaries'
@@ -89,6 +88,7 @@ function Get-PeImportedDlls([string]$Path) {
 }
 
 Assert-Tool git
+Assert-Tool node
 Assert-Tool cargo
 Assert-Tool 7z
 
@@ -101,9 +101,9 @@ Write-Host ''
 New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
 try {
     $srcDir = Join-Path $WorkDir 'EasyTier'
-    Write-Host "正在克隆 EasyTier $EasyTierTag ..."
-    git clone --depth 1 --branch $EasyTierTag $EasyTierRepo $srcDir
-    if ($LASTEXITCODE -ne 0) { throw 'git clone 失败。' }
+    $prepare = Join-Path (Join-Path $RepoRoot '..\scripts') 'prepare-easytier.mjs'
+    node $prepare prepare $srcDir
+    if ($LASTEXITCODE -ne 0) { throw 'EasyTier 源码或 UDP 重连补丁校验失败。' }
 
     # 记录实际 commit，便于把产物与源码对应起来。
     $commit = (& git -C $srcDir rev-parse HEAD).Trim()

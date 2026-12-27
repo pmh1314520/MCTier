@@ -48,12 +48,8 @@ if command -v pkg-config >/dev/null 2>&1; then
     || fail "找不到 webkit2gtk 开发包，请先执行 MCTier-Linux/scripts/install-deps.sh"
 fi
 
-# include_bytes! 依赖的 EasyTier 二进制不入库，缺失时直接调用获取脚本，
-# 而不是让 cargo 抛一个难以理解的 "couldn't read ... No such file" 。
-if [[ ! -f src-tauri/resources/binaries/linux/easytier-core ]]; then
-  log "EasyTier 二进制缺失，正在获取"
-  "${SCRIPT_DIR}/fetch-binaries.sh"
-fi
+# 校验补丁和两个二进制的本机构建记录，不复用旧的官方未修补版本。
+bash "${SCRIPT_DIR}/fetch-binaries.sh"
 
 # ---- 前端 -----------------------------------------------------------------
 log "安装前端依赖"

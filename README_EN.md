@@ -45,7 +45,7 @@
 
 MCTier is built on EasyTier and WebRTC to bring devices on different networks into a single virtual LAN. It is not a Minecraft-only tool, nor limited to gaming; whenever you need cross-network access to LAN services, ad-hoc collaboration, voice chat, folder sharing or screen sharing, you can spin up a lightweight lobby with MCTier.
 
-**[3.11.0 release notes (Chinese)](docs/CHANGELOG-3.11.0.md)**: Upgrades EasyTier to 2.7.2 and fixes stale addresses after reconnects and out-of-order private messages across devices. In diagnostics, `≈` marks a path estimate. Estimates do not count toward the average latency or score.
+**[3.11.0 release notes (Chinese)](docs/CHANGELOG-3.11.0.md)**: Upgrades EasyTier to 2.7.2 and fixes stale addresses and lost no-TUN UDP proxy replies after reconnecting, as well as out-of-order private messages across devices. In diagnostics, `≈` marks a path estimate. Estimates do not count toward the average latency or score.
 
 Typical use cases include:
 
@@ -257,7 +257,9 @@ docker compose -f docker-compose-http.yml logs -f
 
 The first script downloads `easytier-windows-x86_64-v2.7.2.zip` from the official EasyTier release, verifies the SHA-256 of every file (aborting on any mismatch), then places them into `src-tauri/resources/binaries/`. Files that already exist and pass verification are skipped; pass `-Force` to re-fetch.
 
-The second script builds EasyTier v2.7.2 (`2d5d1c9e`) from unmodified source with `faketcp` disabled. It verifies both PE import tables and rejects binaries that depend on Npcap. Install Rust (MSVC), 7-Zip, `protoc` and `libclang` first. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) §8.
+The second script builds EasyTier v2.7.2 (`2d5d1c9e`) with the [UDP proxy reconnect patch](patches/easytier-2.7.2-udp-rejoin.patch) applied and `faketcp` disabled. It verifies both PE import tables and rejects binaries that depend on Npcap. Install Rust (MSVC), 7-Zip, `protoc` and `libclang` first. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) §8.
+
+Optional smoke test: `python scripts/test-easytier-reconnect.py src-tauri/resources/binaries`. Three local processes check direct and two-hop UDP replies before and after restarting the sender, over both TCP and UDP transports. No TUN or administrator privileges are required.
 
 ### Step 2: Build
 ```bash
@@ -338,8 +340,8 @@ Source: https://github.com/EasyTier/EasyTier
 
 | Component | Platform | Version | Commit | License | Modified |
 | --- | --- | --- | --- | --- | --- |
-| EasyTier | Windows (separate process) | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | No |
-| EasyTier | Android (`.so` shared libs) | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | No |
+| EasyTier | Windows (separate process) | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | Yes, UDP proxy reconnect patch |
+| EasyTier | Android (`.so` shared libs) | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | Yes, UDP proxy reconnect patch |
 
 Related files:
 

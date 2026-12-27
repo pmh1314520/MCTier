@@ -28,6 +28,7 @@ fail() { printf '错误: %s\n' "$*" >&2; exit 1; }
 [[ -f "${CLI}" ]] || fail "缺少 ${CLI}。请先从已审计的 EasyTier 源码构建 macOS 二进制。"
 command -v file >/dev/null 2>&1 || fail "需要 macOS file 命令"
 
+node "${ROOT}/../scripts/prepare-easytier.mjs" verify "${TARGET_DIR}" || fail '缺少匹配的 UDP 重连补丁构建记录，或二进制已变更。'
 for binary in "${CORE}" "${CLI}"; do
   description="$(file -b "${binary}")"
   case "${description}" in

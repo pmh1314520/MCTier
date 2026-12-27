@@ -44,7 +44,7 @@
 
 MCTier 基于 EasyTier 与 WebRTC，用来把不同网络环境下的设备组到同一个虚拟局域网中。它不是 Minecraft 专属工具，也不只服务游戏场景；只要你需要跨网络访问局域网服务、临时协作、语音沟通、文件夹共享或屏幕共享，都可以用 MCTier 搭一个轻量大厅。
 
-**[3.11.0 更新日志](docs/CHANGELOG-3.11.0.md)**：升级 EasyTier 2.7.2，修复短暂断线后仍探测旧地址、跨端私聊顺序错乱等问题。连接诊断中的 `≈` 表示路径估算值，不计入平均延迟或评分。
+**[3.11.0 更新日志](docs/CHANGELOG-3.11.0.md)**：升级 EasyTier 2.7.2，修复短暂断线后仍探测旧地址、无 TUN 转发重连后 UDP 回包丢失、跨端私聊顺序错乱等问题。连接诊断中的 `≈` 表示路径估算值，不计入平均延迟或评分。
 
 典型用途包括：
 
@@ -256,7 +256,9 @@ docker compose -f docker-compose-http.yml logs -f
 
 第一个脚本从 EasyTier 官方 Release 下载 `easytier-windows-x86_64-v2.7.2.zip`，逐个校验 SHA-256（任一不匹配即中止），再放入 `src-tauri/resources/binaries/`。已存在且校验通过的文件会被跳过；如需强制重新获取请加 `-Force`。
 
-第二个脚本从 EasyTier v2.7.2（`2d5d1c9e`）未修改的源码构建 core 和 cli，仅关闭 `faketcp` 特性。脚本会检查两个文件的 PE 导入表，拒绝打包依赖 Npcap 的产物。需安装 Rust（MSVC）、7-Zip、`protoc` 和 `libclang`。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 第 8 节。
+第二个脚本从 EasyTier v2.7.2（`2d5d1c9e`）源码应用 [UDP 代理重连补丁](patches/easytier-2.7.2-udp-rejoin.patch) 后构建 core 和 cli，并关闭 `faketcp` 特性。脚本会检查两个文件的 PE 导入表，拒绝打包依赖 Npcap 的产物。需安装 Rust（MSVC）、7-Zip、`protoc` 和 `libclang`。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 第 8 节。
+
+可选回归测试：`python scripts/test-easytier-reconnect.py src-tauri/resources/binaries`。脚本使用三个独立的本机进程测试无 TUN 模式，分别通过 TCP 和 UDP 组网，在发送端重启前后校验直连及两跳 UDP 回包。测试不需要管理员权限，不创建虚拟网卡。
 
 ### 第二步：构建
 ```bash
@@ -392,8 +394,8 @@ Source: https://github.com/EasyTier/EasyTier
 
 | 组件 | 平台 | 版本 | Commit | 许可证 | 是否修改 |
 | --- | --- | --- | --- | --- | --- |
-| EasyTier | Windows（独立进程） | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | 否 |
-| EasyTier | Android（`.so` 动态库） | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | 否 |
+| EasyTier | Windows（独立进程） | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | 是，UDP 代理重连补丁 |
+| EasyTier | Android（`.so` 动态库） | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | 是，UDP 代理重连补丁 |
 
 相关文件：
 
