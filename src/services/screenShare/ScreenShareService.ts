@@ -1654,12 +1654,12 @@ class ScreenShareService {
       });
       await this.flushPendingIce(this.iceKey(offer.shareId, 'out', offer.playerId, offer.routeVersion), pc);
 
-      await preferEfficientVideo(pc, offer.sdp, isOwner ? this.localQuality : undefined);
+      const efficientSender = await preferEfficientVideo(pc, offer.sdp, isOwner ? this.localQuality : undefined);
       if (this.peerConnections.get(connectionKey) !== pc) return;
       const answer = await pc.createAnswer();
       if (this.peerConnections.get(connectionKey) !== pc) return;
       await pc.setLocalDescription(answer);
-      await tuneVideoSenders(pc, screenSenderLimits(this.localQuality, isOwner));
+      await tuneVideoSenders(pc, screenSenderLimits(this.localQuality, isOwner), efficientSender);
       if (this.peerConnections.get(connectionKey) !== pc) return;
       this.startOutboundHealthHeartbeat(
         offer.shareId,

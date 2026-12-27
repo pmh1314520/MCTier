@@ -215,13 +215,13 @@ test('WebRTC prioritizes efficient H264 only when offered, retaining RTX and all
     navigator.mediaCapabilities = { encodingInfo: async config => { query = config; return good; } };
     await preferEfficientVideo(pc, 'a=rtpmap:97 VP8/90000', q);
     assert.equal(query, undefined);
-    await preferEfficientVideo(pc, offer, q);
+    assert.equal(await preferEfficientVideo(pc, offer, q), sender);
     assert.equal(query.video.framerate, 60);
     assert.equal(query.video.bitrate, 8_000_000);
     assert.deepEqual(applied[0], [2,4,0,1,3,5].map(i => codecs[i]));
     for (const flag of Object.keys(good)) {
       navigator.mediaCapabilities.encodingInfo = async () => ({ ...good, [flag]: false });
-      await preferEfficientVideo(pc, offer, q);
+      assert.equal(await preferEfficientVideo(pc, offer, q), undefined);
     }
     navigator.mediaCapabilities.encodingInfo = async () => { throw Error('unsupported WebView'); };
     await preferEfficientVideo(pc, offer, q);
@@ -237,4 +237,34 @@ test('WebRTC prioritizes efficient H264 only when offered, retaining RTX and all
     if (oldSender) globalThis.RTCRtpSender = oldSender;
     else delete globalThis.RTCRtpSender;
   }
+});
+
+
+test('answerer selects only negotiated AVC and keeps the frame-rate hint if selection fails', async () => {
+  const { tuneVideoSenders } = await load('../src/services/webrtc/videoEncoding.ts');
+  const avc = { mimeType: 'video/H264', clockRate: 90000, payloadType: 103, sdpFmtpLine: 'packetization-mode=1' };
+  const vp8 = { mimeType: 'video/VP8', clockRate: 90000, payloadType: 96 };
+  const calls = [];
+  let formats = [vp8, avc], rejectCodec = false;
+  const sender = {
+    track: { kind: 'video' },
+    getParameters: () => ({ codecs: formats, encodings: [{ rid: 'only' }], transactionId: calls.length }),
+    setParameters: async p => {
+      calls.push(p);
+      if (p.encodings[0].codec && rejectCodec) throw new Error('Unsupported encoding hint');
+    },
+  };
+  const pc = { getSenders: () => [sender] };
+  await tuneVideoSenders(pc, {}, sender);
+  assert.equal(calls[0].encodings[0].codec, avc);
+  rejectCodec = true;
+  await tuneVideoSenders(pc, { maxBitrate: 4000000 }, sender);
+  assert.deepEqual(calls.map(p => p.transactionId), [0, 1, 2]);
+  assert.equal(calls[2].degradationPreference, 'maintain-framerate');
+  assert.deepEqual(calls[2].encodings, [{ rid: 'only', maxBitrate: 4000000 }]);
+  await tuneVideoSenders(pc, {}, { ...sender });
+  formats = [vp8];
+  await tuneVideoSenders(pc, {}, sender);
+  assert.equal(calls.length, 5);
+  assert.ok(calls.slice(3).every(p => !p.encodings[0].codec));
 });

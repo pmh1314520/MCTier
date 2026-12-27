@@ -444,7 +444,7 @@ class RemoteControlService {
         return;
       }
       await this.flushPendingIce(expectedSessionId, expectedPeerId, pc);
-      await preferEfficientVideo(pc, sdp, DEFAULT_SCREEN_QUALITY);
+      const efficientSender = await preferEfficientVideo(pc, sdp, DEFAULT_SCREEN_QUALITY);
       if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc)) {
         pc.close();
         return;
@@ -455,7 +455,7 @@ class RemoteControlService {
         return;
       }
       await pc.setLocalDescription(answer);
-      await tuneVideoSenders(pc);
+      await tuneVideoSenders(pc, {}, efficientSender);
       if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc)) {
         pc.close();
         return;
