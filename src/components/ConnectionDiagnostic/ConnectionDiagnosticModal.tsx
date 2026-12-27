@@ -1,101 +1,39 @@
-import { peerQuality } from '../../services/lobby/peerQuality';
-/**
- * 一键连接诊断面板
- * 聚合每位成员的连接类型(P2P直连/中继)、延迟、丢包，给出整体评分与优化建议。
- * 数据来源：get_peer_connection_types(EasyTier 自身统计) + measure_peers_latency(兜底 RTT)。
- */
-
-import React, { useCallback, useEffect, useState } from 'react';
+import React from 'react';
 import { Modal, Button, Tag, Spin, Empty, Progress } from 'antd';
-import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
 import { useAppStore } from '../../stores/appStore';
+import type { PeerQuality } from '../../services/lobby/peerQuality';
 
 interface ConnectionDiagnosticModalProps {
   visible: boolean;
   onClose: () => void;
+  samples: Record<string, PeerQuality>;
+  connectionTypes: Record<string, string>;
+  loading: boolean;
+  onRefresh: () => void;
 }
 
-interface PeerConn {
-  ip: string;
-  connType: 'p2p' | 'relay';
-  latencyMs?: number | null;
-  lossRate?: number;
-}
-
-interface Row {
-  name: string;
-  ip: string;
-  connType: 'p2p' | 'relay' | 'unknown';
-  latency: number | null;
-  loss: number;
-  measured: boolean;
-}
-
-export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps> = props => {
-  const rosterKey = useAppStore(state => JSON.stringify([
-    state.lobby?.id, state.lobby?.virtualIp, state.currentPlayerId,
-    state.players.map(player => [player.id, player.virtualIp, player.name]),
-  ]));
-  // Discard any in-flight result as soon as identities, addresses, or the lobby change.
-  return props.visible ? <LobbyDiagnostics key={rosterKey} {...props} /> : null;
-};
-
-const LobbyDiagnostics: React.FC<ConnectionDiagnosticModalProps> = ({
-  visible,
-  onClose,
+// Use the same completed round as the lobby and HUD. Opening this dialog is
+// not another failed probe and must not change a player's reachability.
+export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps> = ({
+  visible, onClose, samples, connectionTypes, loading, onRefresh,
 }) => {
   useTranslation();
-  const { players, currentPlayerId } = useAppStore();
-  const [loading, setLoading] = useState(false);
-  const [rows, setRows] = useState<Row[]>([]);
-
-  const run = useCallback(async () => {
-    if (loading) return;
-    setLoading(true);
-    try {
-      const others = players.filter((p) => p.id !== currentPlayerId && p.virtualIp);
-      const ips = others.map((p) => p.virtualIp as string);
-      if (ips.length === 0) {
-        setRows([]);
-        return;
-      }
-
-      const [conns, lats] = await Promise.all([
-        invoke<PeerConn[]>('get_peer_connection_types').catch(() => [] as PeerConn[]),
-        invoke<{ ip: string; latencyMs: number | null; lossRate: number }[]>(
-          'measure_peers_latency',
-          { peerIps: ips }
-        ).catch(() => []),
-      ]);
-      const connMap = new Map(conns.map((c) => [c.ip, c]));
-      const latMap = new Map(lats.map((l) => [l.ip, l]));
-
-      const result: Row[] = others.map((p) => {
-        const c = connMap.get(p.virtualIp as string);
-        const l = latMap.get(p.virtualIp as string);
-        // 延迟优先用 EasyTier 自身统计，否则用兜底探测
-        const { latencyMs: latency, lossRate: loss } = peerQuality(c, l);
-        return {
-          name: p.name,
-          ip: p.virtualIp as string,
-          connType: c ? c.connType : 'unknown',
-          latency,
-          loss,
-          measured: latency !== null || !!l,
-        };
-      });
-      setRows(result);
-    } finally {
-      setLoading(false);
-    }
-  }, [loading, players, currentPlayerId]);
-
-  useEffect(() => {
-    if (visible) void run();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
+  const players = useAppStore(state => state.players);
+  const currentPlayerId = useAppStore(state => state.currentPlayerId);
+  if (!visible) return null;
+  const rows = players.flatMap(({ id, name, virtualIp: ip }) => {
+    if (id === currentPlayerId || !ip) return [];
+    const sample = samples[ip];
+    return [{
+      name, ip, connType: connectionTypes[ip] ?? 'unknown',
+      latency: sample?.latencyMs ?? null,
+      // Failed TCP checks do not measure packet loss on an established route.
+      loss: sample?.status === 'online' ? sample.lossRate : 0,
+      measured: sample?.status === 'online' || sample?.status === 'unreachable',
+    }];
+  });
 
   // 整体评分与建议
   const reachable = rows.filter((r) => typeof r.latency === 'number');
@@ -116,7 +54,7 @@ const LobbyDiagnostics: React.FC<ConnectionDiagnosticModalProps> = ({
     if (avgLatency > 200) score -= 30;
     else if (avgLatency > 100) score -= 15;
   }
-  score -= relayCount * 12;
+  score -= reachable.filter(r => r.connType === 'relay').length * 12;
   score -= offlineCount * 20;
   score -= Math.min(30, maxLoss);
   score = Math.max(0, Math.min(100, score));
@@ -169,7 +107,7 @@ const LobbyDiagnostics: React.FC<ConnectionDiagnosticModalProps> = ({
       title={tl('连接诊断', 'Connection Diagnostics')}
       width={560}
       footer={[
-        <Button key="rescan" onClick={() => void run()} loading={loading}>
+        <Button key="rescan" onClick={onRefresh} loading={loading} disabled={!rows.length}>
           {tl('重新诊断', 'Re-run')}
         </Button>,
         <Button key="close" type="primary" onClick={onClose}>
@@ -204,7 +142,7 @@ const LobbyDiagnostics: React.FC<ConnectionDiagnosticModalProps> = ({
               <div>
                 {tl('平均延迟', 'Avg latency')}：{avgLatency !== null ? `${avgLatency}ms` : '—'}
                 {'\u3000'}
-                {tl('最高丢包', 'Max loss')}：{hasMeasurements ? `${maxLoss}%` : '—'}
+                {tl('最高丢包', 'Max loss')}：{reachable.length ? `${maxLoss}%` : '—'}
               </div>
               <div>
                 {tl('探测超时', 'Probe timeout')}：{offlineCount}
@@ -252,7 +190,7 @@ const LobbyDiagnostics: React.FC<ConnectionDiagnosticModalProps> = ({
                           : 'orange'
                   }
                 >
-                  {!r.measured ? tl('暂无数据', 'No data') : r.latency === null ? tl('探测超时', 'Probe timeout') : `${r.latency}ms`}
+                  {!r.measured ? tl('检测中', 'Checking') : r.latency === null ? tl('探测超时', 'Probe timeout') : `${r.latency}ms`}
                 </Tag>
                 {r.loss > 0 && (
                   <Tag color="volcano">
@@ -265,8 +203,8 @@ const LobbyDiagnostics: React.FC<ConnectionDiagnosticModalProps> = ({
 
           <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 12 }}>
             {tl(
-              '大厅成员状态来自信令成员列表；此处延迟使用虚拟 IP 上的聊天 TCP 端口探测。探测失败不等于离开大厅，也不直接决定语音连接状态。',
-              'Lobby presence comes from the signaling member list. Latency here is measured by probing the chat TCP port over the virtual IP. A failed probe does not mean the member left and does not directly determine voice status.'
+              '优先显示 EasyTier 路由延迟，缺少有效数据时使用聊天端口的 TCP 探测。连续三轮都无法确认可达才显示超时，不代表成员已离开大厅。',
+              'EasyTier RTT is preferred, with chat-port TCP probes as a fallback. Three failed rounds indicate a timeout, not that a member has left.'
             )}
           </div>
           <div

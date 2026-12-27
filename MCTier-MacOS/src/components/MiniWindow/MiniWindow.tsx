@@ -297,7 +297,7 @@ export const MiniWindow: React.FC = () => {
   ); // 游戏内HUD浮层
   const [showDiagnostic, setShowDiagnostic] = useState(false); // 连接诊断弹窗
 
-  // One sample per round shared by the lobby and HUD. The 400 ms HUD
+  // One sample per round shared by the lobby, diagnostic dialog and HUD. The 400 ms HUD
   // refresh never invokes the CLI or opens another set of TCP connections.
   const qualitySnapshot = React.useRef<Record<string, PeerQuality & { down: number; up: number }>>({});
   useEffect(() => {
@@ -377,6 +377,8 @@ export const MiniWindow: React.FC = () => {
   const [showRoomTools, setShowRoomTools] = useState(false); // 房间小工具弹窗
   const [showQrModal, setShowQrModal] = useState(false); // 大厅二维码弹窗(供手机扫码加入)
   const [showHostPanel, setShowHostPanel] = useState(false); // 房主管理面板
+  const refreshQuality = React.useRef<(() => void) | null>(null);
+  const [measuring, setMeasuring] = useState(false);
   const [peerLatencies, setPeerLatencies] = useState<Record<string, PeerQuality>>({});
   const [peerConnTypes, setPeerConnTypes] = useState<Record<string, string>>({}); // 虚拟IP -> p2p/relay // 各玩家虚拟IP->延迟ms
   const [isRejoining, setIsRejoining] = useState(false); // 控制重新加入大厅的加载提示
@@ -667,7 +669,7 @@ export const MiniWindow: React.FC = () => {
 
   // 玩家名册指纹：虚拟 IP 是异步补齐的，不能只以人数作为依赖。
   const playerRosterKey = players
-    .map((p) => p.id + ':' + (p.virtualIp ?? ''))
+    .map((p) => [p.id, p.virtualIp, p.sessionGeneration].join(':'))
     .sort()
     .join(',');
 
@@ -725,11 +727,17 @@ export const MiniWindow: React.FC = () => {
     qualitySnapshot.current = {};
     setPeerLatencies({});
     setPeerConnTypes({});
+    setMeasuring(false);
     if (!lobby || !ips.length) return;
     let cancelled = false;
+    let inFlight = false;
     let timer: number | undefined;
     const prevBytes = new Map<string, { rx: number; tx: number; t: number }>();
     const measure = async () => {
+      if (cancelled || inFlight) return;
+      window.clearTimeout(timer);
+      inFlight = true;
+      setMeasuring(true);
       const [probes, routes] = await Promise.all([
         invoke<LinkSample[]>('measure_peers_latency', { peerIps: ips }).catch(() => []),
         invoke<LinkSample[]>('get_peer_connection_types').catch(() => []),
@@ -759,12 +767,16 @@ export const MiniWindow: React.FC = () => {
       qualitySnapshot.current = next;
       setPeerLatencies(next);
       setPeerConnTypes(types);
+      inFlight = false;
+      setMeasuring(false);
       // Schedule after completion so a slow CLI cannot overwrite a newer round.
       timer = window.setTimeout(() => void measure(), 5000);
     };
+    refreshQuality.current = () => void measure();
     void measure();
     return () => {
       cancelled = true;
+      refreshQuality.current = null;
       window.clearTimeout(timer);
     };
   }, [playerRosterKey, currentPlayerId, lobby?.id, lobby?.virtualIp]);
@@ -2675,6 +2687,10 @@ export const MiniWindow: React.FC = () => {
       {/* 连接诊断弹窗 */}
       <ConnectionDiagnosticModal
         visible={showDiagnostic}
+        samples={peerLatencies}
+        connectionTypes={peerConnTypes}
+        loading={measuring}
+        onRefresh={() => refreshQuality.current?.()}
         onClose={() => setShowDiagnostic(false)}
       />
 
