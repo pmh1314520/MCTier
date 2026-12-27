@@ -44,10 +44,21 @@ jobs:
       - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
-      - name: Install protoc
-        uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
-        with:
-          tool: protoc
+      # Windows runners no longer guarantee an unzip executable. Verify the
+      # official archive before using the built-in PowerShell extractor.
+      - name: Install protoc (Windows x64)
+        run: |
+          $version = '36.2'
+          $digest = 'f0c128dc0d8492eceece83bb459a4c0e316764b929ffbf1aa416357fd644edd3'
+          $zip = Join-Path $env:RUNNER_TEMP "protoc-$version-win64.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "protoc-$version"
+          Invoke-WebRequest "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-win64.zip" -OutFile $zip -MaximumRetryCount 3
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $digest) { throw 'protoc SHA256 mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          if ((& "$dir/bin/protoc.exe" --version) -ne "libprotoc $version") { throw 'Unexpected protoc version' }
+          "$dir/bin" >> $env:GITHUB_PATH
+          "PROTOC=$dir/bin/protoc.exe" >> $env:GITHUB_ENV
+          "PROTOC_INCLUDE=$dir/include" >> $env:GITHUB_ENV
       - name: Fetch third-party driver binaries (wintun / WinDivert)
         run: .\scripts\fetch-binaries.ps1
       - name: Build Npcap-free EasyTier binaries
