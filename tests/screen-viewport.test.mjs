@@ -42,3 +42,24 @@ test('unready frames and black bar clicks are inert; dragging out, cancellation 
     { kind: 'down', button: 2, x: 0.5, y: 0.5 }, { kind: 'up', button: 2, x: 0.5, y: 0.5 },
   ]);
 });
+
+test('dismissing local tools or losing focus cannot forward stray key releases to a controlled phone', async () => {
+  const keys = await build({ entryPoints: [fileURLToPath(new URL('../src/services/remoteControl/keymap.ts', import.meta.url))],
+    bundle: true, format: 'esm', write: false });
+  const { remoteKeyForEvent } = await import(`data:text/javascript,${encodeURIComponent(keys.outputFiles[0].text)}`);
+  const pressed = new Map();
+  const key = (type, code, repeat = false) => remoteKeyForEvent(pressed, { type, code, repeat });
+  for (const code of ['Escape', 'Enter', 'Backspace', 'Tab']) {
+    // Menu handled the down locally; the key is released after the menu unmounts.
+    assert.equal(key('keydown', code, true), null);
+    assert.equal(key('keyup', code), null);
+    const down = key('keydown', code);
+    assert.ok(down);
+    assert.deepEqual(key('keydown', code, true), down);
+    assert.deepEqual(key('keyup', code), down);
+    assert.equal(key('keyup', code), null);
+  }
+  assert.ok(key('keydown', 'Escape'));
+  pressed.clear(); // releaseInputs already sent the matching keyup on blur
+  assert.equal(key('keyup', 'Escape'), null);
+});

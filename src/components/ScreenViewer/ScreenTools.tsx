@@ -27,7 +27,17 @@ export function ScreenTools({ title, remote, active, onOpen, onStop, children }:
   return (
     <div className="screen-tools" onContextMenu={e => e.preventDefault()}
       onKeyDown={e => {
-        if (e.key === 'Escape' && open) {
+        if (!open) return;
+        // Keep Tab inside the popover, not on the hidden lobby underneath it.
+        if (e.key === 'Tab') {
+          const buttons = e.currentTarget.querySelectorAll<HTMLButtonElement>('.screen-tools-menu button:not(:disabled)');
+          const first = buttons[0], last = buttons[buttons.length - 1];
+          if (first && last && e.target === (e.shiftKey ? first : last)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          }
+        }
+        if (e.key === 'Escape') {
           e.stopPropagation();
           setOpen(false);
           requestAnimationFrame(() => handle.current?.focus());

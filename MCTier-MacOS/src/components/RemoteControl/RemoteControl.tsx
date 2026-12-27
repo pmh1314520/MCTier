@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
 import { remoteControlService } from '../../services/remoteControl/RemoteControlService';
-import { codeToVk } from '../../services/remoteControl/keymap';
+import { remoteKeyForEvent, type VkResult } from '../../services/remoteControl/keymap';
 import { RelativePointer } from '../../services/remoteControl/relativePointer';
 import { createPortal } from 'react-dom';
 import { AbsolutePointer, videoPoint } from '../../services/remoteControl/absolutePointer';
@@ -35,7 +35,7 @@ export const RemoteControl: React.FC = () => {
   const gameMouseRef = useRef(false);
   const absolutePointer = useRef(new AbsolutePointer(event => remoteControlService.sendInput(event)));
   const relativePointer = useRef(new RelativePointer(event => remoteControlService.sendInput(event)));
-  const pressedKeys = useRef(new Map<string, { code: number; extended: boolean }>());
+  const pressedKeys = useRef(new Map<string, VkResult>());
   const releaseInputs = useCallback(() => {
     absolutePointer.current.release();
     relativePointer.current.release();
@@ -237,12 +237,10 @@ export const RemoteControl: React.FC = () => {
       if (e.code === 'Tab' && !gameMouseRef.current && e.target !== surfaceRef.current) return;
       // Escape belongs to the local pointer lock, never the remote game.
       if (gameMouseRef.current && (e.code === 'Escape' || document.pointerLockElement !== surfaceRef.current)) return;
-      const vk = codeToVk(e.code);
+      const vk = remoteKeyForEvent(pressedKeys.current, e);
       if (!vk) return;
       e.preventDefault();
       e.stopPropagation();
-      if (e.type === 'keydown') pressedKeys.current.set(e.code, vk);
-      else pressedKeys.current.delete(e.code);
       remoteControlService.sendInput({
         kind: e.type === 'keydown' ? 'keydown' : 'keyup',
         code: vk.code,
