@@ -37,8 +37,8 @@ internal fun peerQuality(route: PeerRoute?, probe: PeerProbe?, previous: PeerQua
     }
     // A route RTT confirms reachability even if the chat port drops all probes.
     val loss = probe?.failurePercent?.takeIf { probe.latencyMs != null || failures >= 3 }
-    // A relay path cost can include default weights before individual hops are measured.
-    val estimated = route?.type == "relay" && probe?.latencyMs == null && latency != null
+    // Use the source of the sample, not the number of hops or the latency value.
+    val estimated = route?.estimated == true && probe?.latencyMs == null && latency != null
     return PeerQuality(latency, loss, route?.type, failures, estimated)
 }
 

@@ -53,6 +53,45 @@ class PeerQualityTest {
         assertFalse(peerQuality(null, timeout, fallback).estimated)
     }
 
+    @Test fun directRouteUsesMeasuredRttByPeerIdRatherThanDefaultPathCost() {
+        val json = """{"map":{"room":{"running":true,"routes":[
+            {"peer_id":3874214566,"cost":1,"path_latency":500,"ipv4_addr":{"address":{"addr":176061954}}},
+            {"peer_id":42,"cost":1,"path_latency":500,"ipv4_addr":{"address":{"addr":176061955}}}],
+            "peers":[{"peer_id":42,"conns":[{"stats":{"latency_us":"500000"}}]},
+            {"peer_id":3874214566,"conns":[{"stats":{"latency_us":"19000"}},
+            {"peer_id":3874214566,"stats":{"latency_us":"347"}}]}]}}}"""
+        val routes = EasyTierSnapshot.parse(json, "room")!!.routes()
+        val local = peerQuality(routes["10.126.126.2"], timeout, null)
+        assertEquals(1, local.latencyMs)
+        assertFalse(local.estimated)
+        val slow = peerQuality(routes["10.126.126.3"], timeout, null)
+        assertEquals(500, slow.latencyMs)
+        assertFalse(slow.estimated) // A measured 500 ms must not be treated as a placeholder.
+        assertEquals(0, peerQuality(routes["10.126.126.2"], PeerProbe(0, 0), null).latencyMs)
+    }
+
+    @Test fun unsampledOrUnusableConnectionsCannotTurnPathWeightsIntoMeasurements() {
+        val json = """{"map":{"room":{"running":true,"routes":[
+            {"peerId":2,"cost":1,"pathLatency":500,"ipv4Addr":{"address":{"addr":176061954}}},
+            {"peerId":3,"cost":2,"pathLatency":501,"ipv4Addr":{"address":{"addr":176061955}}},
+            {"peerId":4,"cost":1,"pathLatency":500,"ipv4Addr":{"address":{"addr":176061956}}}],
+            "peers":[{"peerId":2,"conns":[{"isClosed":true,"stats":{"latencyUs":"1"}},
+            {"peerId":3,"stats":{"latencyUs":1000}}, {"loss_rate":1,"stats":{"latency_us":2000}},
+            {"stats":{"latencyUs":0}}, {"stats":{"latencyUs":"invalid"}}]},
+            {"peerId":3,"conns":[{"stats":{"latencyUs":8000}}]},
+            {"peerId":4,"conns":[{"stats":{"latencyUs":"12500"}}]}]}}}"""
+        val routes = EasyTierSnapshot.parse(json, "room")!!.routes()
+        for ((host, cost) in listOf(2 to 500, 3 to 501)) {
+            val route = routes["10.126.126.$host"]
+            val sample = peerQuality(route, timeout, null)
+            assertTrue(sample.estimated)
+            assertEquals(cost, sample.latencyMs)
+            assertNull(sample.tcpFailurePercent)
+            assertFalse(peerQuality(route, PeerProbe(8, 0), sample).estimated)
+        }
+        assertEquals(PeerRoute("p2p", 13), routes["10.126.126.4"])
+    }
+
     @Test fun addressOrSessionChangeCannotInheritOldFailures() {
         val p = Player("p", "Alex", "10.126.126.2", sessionGeneration = 7L)
         val samples = mapOf(p.peerKey()!! to PeerQuality(null, 100, null, 3))

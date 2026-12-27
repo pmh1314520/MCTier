@@ -45,7 +45,7 @@
 
 MCTier is built on EasyTier and WebRTC to bring devices on different networks into a single virtual LAN. It is not a Minecraft-only tool, nor limited to gaming; whenever you need cross-network access to LAN services, ad-hoc collaboration, voice chat, folder sharing or screen sharing, you can spin up a lightweight lobby with MCTier.
 
-**[3.11.0 release notes (Chinese)](docs/CHANGELOG-3.11.0.md)**: Upgrades EasyTier to 2.7.2 and fixes stale addresses after reconnects and out-of-order private messages across devices. In diagnostics, `≈` marks a relay estimate. Estimates do not count toward the average latency or score.
+**[3.11.0 release notes (Chinese)](docs/CHANGELOG-3.11.0.md)**: Upgrades EasyTier to 2.7.2 and fixes stale addresses after reconnects and out-of-order private messages across devices. In diagnostics, `≈` marks a path estimate. Estimates do not count toward the average latency or score.
 
 Typical use cases include:
 

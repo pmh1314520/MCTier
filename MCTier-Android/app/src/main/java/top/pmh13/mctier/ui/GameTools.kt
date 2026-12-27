@@ -151,7 +151,7 @@ fun ConnectionDiagnosticDialog(state: MctierUiState, onDismiss: () -> Unit) {
     score = score.coerceIn(0, 100)
 
     val suggestions = buildList {
-        if (result.any { it.estimated }) add(L("≈ 为中继路径估算值，不计入平均延迟或评分。", "≈ marks a relay estimate, excluded from the average and score."))
+        if (result.any { it.estimated }) add(L("≈ 为路径估算值，不计入平均延迟或评分。", "≈ marks a path estimate, excluded from the average and score."))
         if (measured.isNotEmpty()) {
             if (avg != null && avg > 150) add(L("平均延迟偏高，可尝试更换更近的节点或开启「延迟优先」。", "High average latency. Try a closer node or enable Latency First."))
             if (maxLoss >= 50) add(L("部分 TCP 探测未收到响应，建议检查 WiFi 信号或改用更稳定的网络。", "Some TCP probes failed. Check Wi-Fi or use a more stable network."))
