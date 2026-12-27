@@ -5,9 +5,21 @@ use std::{
     time::Duration,
 };
 
-/// The handle owns the OS lock, so it may safely move between async executor threads.
+/// Only the owner may release the lock, never an unsuccessful contender.
+/// Closing a handle alone is not sufficient if another descriptor references
+/// the same open file (e.g. while another thread is spawning a process).
+#[must_use = "keep the guard alive for the entire state transaction"]
+pub(super) struct StateLock(File);
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        // Close still runs as a backstop if the OS rejects explicit unlock.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Never remove this file: replacing its inode would allow two simultaneous owners.
-pub(super) fn try_lock(path: &Path) -> Result<Option<File>, String> {
+pub(super) fn try_lock(path: &Path) -> Result<Option<StateLock>, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| "无法创建夸克后台数据目录")?;
     }
@@ -19,13 +31,13 @@ pub(super) fn try_lock(path: &Path) -> Result<Option<File>, String> {
         .open(path)
         .map_err(|_| "无法打开夸克后台互斥文件")?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(StateLock(file))),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(_)) => Err("无法锁定夸克后台数据".into()),
     }
 }
 
-pub(super) async fn wait_for_lock(path: &Path) -> Result<File, String> {
+pub(super) async fn wait_for_lock(path: &Path) -> Result<StateLock, String> {
     tokio::time::timeout(Duration::from_secs(180), async {
         loop {
             if let Some(lock) = try_lock(path)? {
@@ -115,6 +127,21 @@ mod tests {
         let first = try_lock(&path).unwrap().unwrap();
         assert!(try_lock(&path).unwrap().is_none());
         drop(first);
+        assert!(try_lock(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn duplicated_descriptor_does_not_extend_critical_section() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("cloned.lock");
+        let first = try_lock(&path).unwrap().unwrap();
+        let duplicate = first.0.try_clone().unwrap();
+        assert!(try_lock(&path).unwrap().is_none());
+        drop(first);
+        let second = try_lock(&path).unwrap().expect("lock held by a duplicate");
+        drop(duplicate);
+        assert!(try_lock(&path).unwrap().is_none());
+        drop(second);
         assert!(try_lock(&path).unwrap().is_some());
     }
 
