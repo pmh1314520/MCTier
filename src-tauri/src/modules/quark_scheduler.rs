@@ -78,9 +78,9 @@ fn xml(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 fn definition(sid: &str, exe: &Path) -> String {
-    let start = chrono::Utc::now()
-        .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
-        .format("%Y-%m-%dT00:05:00+08:00")
+    let start = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::fixed(jiff::tz::Offset::constant(8)))
+        .strftime("%Y-%m-%dT00:05:00+08:00")
         .to_string();
     let user = xml(sid);
     let command = xml(&exe.to_string_lossy());

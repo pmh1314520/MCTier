@@ -261,8 +261,11 @@ docker compose -f docker-compose-http.yml logs -f
 可选回归测试：`python scripts/test-easytier-reconnect.py src-tauri/resources/binaries`。脚本使用三个独立的本机进程测试无 TUN 模式，分别通过 TCP 和 UDP 组网，在发送端重启前后校验直连及两跳 UDP 回包。测试不需要管理员权限，不创建虚拟网卡。
 
 ### 第二步：构建
+
+建议使用 Rust stable 和 Node.js 22。请保留仓库根目录 `vendor/` 中的两份桌面依赖源码和许可证。系统需有 `curl` 和支持 bzip2 的 `tar`；离线编译可用 `SHERPA_ONNX_ARCHIVE_DIR` 指向已下载的 [Sherpa 静态归档](vendor/sherpa-onnx-sys/README.md) 所在目录。构建会核对归档的 SHA-256。
+
 ```bash
-npm install
+npm ci
 npm run tauri dev
 # 发布 Windows NSIS 安装包（推荐使用仓库内固定 Node）
 npm run tauri build -- --bundles nsis --ci

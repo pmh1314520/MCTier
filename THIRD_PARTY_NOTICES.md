@@ -215,6 +215,12 @@ WinDivert 属 §3 许可证边界所述的 LGPL 组件，MCTier 自定义协议�
 **桌面端**：Tauri 2（Apache-2.0 / MIT）、React（MIT）、Ant Design（MIT）、
 axum / tokio / serde 等 Rust crate（多为 Apache-2.0 / MIT 双许可）。
 
+桌面构建还使用以下维护版本。仓库的非商业许可不覆盖这些第三方源码：
+
+- [tauri-plugin-single-instance 2.5.5](https://crates.io/crates/tauri-plugin-single-instance/2.5.5)（Copyright 2019–2023 Tauri Programme within The Commons Conservancy，Apache-2.0 或 MIT）。`vendor/tauri-plugin-single-instance/` 保留上游许可；MCTier 将 Linux 实现和测试适配到 zbus 6 及 Tauri 的异步运行时，保留原 D-Bus 接口。Windows、macOS 的插件实现不变。
+- [sherpa-onnx-sys 1.13.8](https://crates.io/crates/sherpa-onnx-sys/1.13.8)（Apache-2.0）。`vendor/sherpa-onnx-sys/` 保留上游绑定与许可，仅调整构建清单及脚本。各桌面架构在解压前按固定 SHA-256 核对官方静态库，未改动原生库或 Android AAR。
+- Linux 的系统凭据存储使用 `keyring-core`、`dbus-secret-service-keyring-store`（MIT 或 Apache-2.0），沿用加密的 Secret Service 会话。桌面时间处理使用 Jiff（MIT 或 Unlicense）。
+
 常用许可证全文集中存放于 `licenses/`：Apache-2.0、MIT、BSD-3-Clause、
 GPL-2.0、GPL-3.0、LGPL-3.0、Wintun Prebuilt Binaries License。
 

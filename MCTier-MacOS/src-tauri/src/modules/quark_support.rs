@@ -4,7 +4,6 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::{FixedOffset, Utc};
 use rand::RngCore;
 use reqwest::{cookie::CookieStore, header::HeaderValue, Client, Url};
 use serde::{Deserialize, Serialize};
@@ -118,9 +117,9 @@ impl Saved {
     }
 }
 fn beijing_day() -> String {
-    Utc::now()
-        .with_timezone(&FixedOffset::east_opt(8 * 3600).unwrap())
-        .format("%Y-%m-%d")
+    jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::fixed(jiff::tz::Offset::constant(8)))
+        .strftime("%Y-%m-%d")
         .to_string()
 }
 #[derive(Serialize)]
@@ -237,10 +236,10 @@ fn key() -> Result<Vec<u8>, String> {
     let entry_name = test_key.as_deref().unwrap_or("quark-support-v1");
     #[cfg(not(test))]
     let entry_name = "quark-support-v1";
-    let entry = keyring::Entry::new("MCTier", entry_name).map_err(|_| "系统凭据库不可用")?;
+    let entry = crate::modules::secret_store::system_entry(entry_name).map_err(|_| "系统凭据库不可用")?;
     match entry.get_password() {
         Ok(encoded) => STANDARD.decode(encoded).map_err(|_| "凭据密钥损坏".into()),
-        Err(keyring::Error::NoEntry) => {
+        Err(crate::modules::secret_store::StoreError::NoEntry) => {
             let mut key = vec![0; 32];
             rand::rngs::OsRng.fill_bytes(&mut key);
             entry
@@ -996,7 +995,7 @@ mod tests {
         assert!(key_name.starts_with("quark-test-"));
         assert!(state_path.file_name().unwrap() == "quark-test.bin");
         if mode == "cleanup" {
-            let _ = keyring::Entry::new("MCTier", &key_name)
+            let _ = crate::modules::secret_store::system_entry(&key_name)
                 .unwrap()
                 .delete_credential();
             return;

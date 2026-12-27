@@ -899,7 +899,7 @@ impl ConfigManager {
         }
 
         // 生成备份文件名（带时间戳）
-        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+        let timestamp = jiff::Zoned::now().strftime("%Y%m%d_%H%M%S").to_string();
         let backup_path = self
             .config_path
             .with_file_name(format!("mctier_config_backup_{}.json", timestamp));

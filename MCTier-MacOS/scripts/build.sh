@@ -77,7 +77,7 @@ export MCTIER_MACOS_EASYTIER_ARCH="${TARGET}"
 npm ci
 npm run build
 npm test
-(cd src-tauri && cargo test --lib)
+(cd src-tauri && cargo test --locked --lib)
 
 if (( NO_BUNDLE )); then
   if (( DEBUG )); then

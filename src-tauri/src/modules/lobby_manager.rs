@@ -1,6 +1,6 @@
 use crate::modules::error::AppError;
 use crate::modules::hosts_manager::HostsManager;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -16,7 +16,7 @@ pub struct Lobby {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     /// 创建时间
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// 虚拟 IP 地址（当前玩家的）
     pub virtual_ip: String,
     #[serde(default)]
@@ -63,7 +63,7 @@ impl Lobby {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             password,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             virtual_ip,
             automatic_virtual_ip: false,
             address_attempt: 0,
@@ -90,7 +90,7 @@ pub struct Player {
     /// 是否被静音
     pub is_muted: bool,
     /// 加入时间
-    pub joined_at: DateTime<Utc>,
+    pub joined_at: Timestamp,
 }
 
 impl Player {
@@ -109,7 +109,7 @@ impl Player {
             virtual_ip,
             mic_enabled: false,
             is_muted: false,
-            joined_at: Utc::now(),
+            joined_at: Timestamp::now(),
         }
     }
 }
@@ -1416,6 +1416,16 @@ mod tests {
     }
 
     #[test]
+    fn previous_player_join_times_round_trip_as_utc() {
+        let mut wire = serde_json::to_value(Player::new("访客".into(), "10.0.0.2".into())).unwrap();
+        for timestamp in ["2026-12-27T00:00:00Z", "2026-12-27T00:00:00.123Z"] {
+            wire["joinedAt"] = timestamp.into();
+            let player: Player = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(player).unwrap(), wire);
+        }
+    }
+
+    #[test]
     fn test_player_serialization() {
         let player = Player::new("测试玩家".to_string(), "10.126.126.1".to_string());
 
@@ -1622,7 +1632,7 @@ mod tests {
             "创建者虚拟 IP 应该匹配"
         );
         assert!(
-            lobby.created_at <= chrono::Utc::now(),
+            lobby.created_at <= jiff::Timestamp::now(),
             "创建时间应该在当前时间之前或等于"
         );
     }
@@ -1637,7 +1647,7 @@ mod tests {
         assert!(!player.mic_enabled, "麦克风默认应该关闭");
         assert!(!player.is_muted, "默认不应该被静音");
         assert!(
-            player.joined_at <= chrono::Utc::now(),
+            player.joined_at <= jiff::Timestamp::now(),
             "加入时间应该在当前时间之前或等于"
         );
     }

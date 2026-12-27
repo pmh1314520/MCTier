@@ -136,22 +136,22 @@ pub(crate) fn write_auto_lobby_secret(password: &str) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub(crate) fn read_auto_lobby_secret() -> Result<Option<String>, String> {
-    let entry = keyring::Entry::new("MCTier", "auto-lobby-password")
+    let entry = crate::modules::secret_store::system_entry("auto-lobby-password")
         .map_err(|_| "System credential store unavailable")?;
     match entry.get_password() {
         Ok(value) => Ok(Some(value)),
-        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(crate::modules::secret_store::StoreError::NoEntry) => Ok(None),
         Err(_) => Err("Cannot read system credential".into()),
     }
 }
 
 #[cfg(not(windows))]
 pub(crate) fn write_auto_lobby_secret(password: &str) -> Result<(), String> {
-    let entry = keyring::Entry::new("MCTier", "auto-lobby-password")
+    let entry = crate::modules::secret_store::system_entry("auto-lobby-password")
         .map_err(|_| "System credential store unavailable")?;
     if password.is_empty() {
         match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Ok(()) | Err(crate::modules::secret_store::StoreError::NoEntry) => {}
             Err(_) => return Err("Cannot remove saved password".into()),
         }
     } else {

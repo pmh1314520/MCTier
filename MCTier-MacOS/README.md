@@ -59,7 +59,7 @@ bash scripts/build.sh --no-bundle
 
 ### EasyTier 版本
 
-当前脚本固定 EasyTier 2.7.2，源码提交为 `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c`。脚本使用仓库根目录的 `scripts/prepare-easytier.mjs` 在独立副本应用 UDP 代理重连补丁。请保留仓库根目录的 `scripts/` 和 `patches/`。脚本检查源码提交、补丁结果、Mach-O 架构及版本输出，并记录 SHA-256，不会将 Linux ELF 二进制冒充 macOS 文件。
+当前脚本固定 EasyTier 2.7.2，源码提交为 `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c`。脚本使用仓库根目录的 `scripts/prepare-easytier.mjs` 在独立副本应用 UDP 代理重连补丁。请保留仓库根目录的 `scripts/`、`patches/` 和 `vendor/`。使用系统的 `curl`、`tar` 下载并解包经 SHA-256 校验的 Sherpa 1.13.8 静态库；离线构建可指定 `SHERPA_ONNX_ARCHIVE_DIR`。脚本检查源码提交、补丁结果、Mach-O 架构及版本输出，并记录 SHA-256，不会将 Linux ELF 二进制冒充 macOS 文件。
 
 ```bash
 bash scripts/build-easytier.sh

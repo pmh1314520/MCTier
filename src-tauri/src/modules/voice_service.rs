@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +38,7 @@ pub struct PlayerStatus {
     /// 麦克风是否开启
     pub mic_enabled: bool,
     /// 时间戳
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 /// WebRTC 信令消息类型
@@ -415,7 +415,7 @@ impl VoiceService {
                 let status = PlayerStatus {
                     player_id: player_id.clone(),
                     mic_enabled: false,
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                 };
 
                 let mut statuses = self.player_statuses.write().await;
@@ -442,13 +442,13 @@ impl VoiceService {
                 let mut statuses = self.player_statuses.write().await;
                 if let Some(status) = statuses.get_mut(player_id) {
                     status.mic_enabled = *mic_enabled;
-                    status.timestamp = Utc::now();
+                    status.timestamp = Timestamp::now();
                 } else {
                     // 如果玩家状态不存在，创建新状态
                     let status = PlayerStatus {
                         player_id: player_id.clone(),
                         mic_enabled: *mic_enabled,
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                     };
                     statuses.insert(player_id.clone(), status);
                 }
@@ -462,7 +462,7 @@ impl VoiceService {
                 // 更新玩家最后活跃时间
                 let mut statuses = self.player_statuses.write().await;
                 if let Some(status) = statuses.get_mut(player_id) {
-                    status.timestamp = Utc::now();
+                    status.timestamp = Timestamp::now();
                 }
             }
         }
@@ -688,7 +688,7 @@ impl VoiceService {
 
         let message = SignalingMessage::Heartbeat {
             player_id: player_id.to_string(),
-            timestamp: Utc::now().timestamp(),
+            timestamp: Timestamp::now().as_second(),
         };
 
         let mut queue = self.signaling_queue.lock().await;
@@ -708,14 +708,14 @@ impl VoiceService {
     /// * `Vec<String>` - 超时的玩家ID列表
     pub async fn check_heartbeat_timeout(&self, timeout_seconds: i64) -> Vec<String> {
         let statuses = self.player_statuses.read().await;
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let mut timeout_players = Vec::new();
 
         for (player_id, status) in statuses.iter() {
-            let elapsed = now.signed_duration_since(status.timestamp);
-            if elapsed.num_seconds() > timeout_seconds {
-                log::warn!("玩家 {} 心跳超时 ({} 秒)", player_id, elapsed.num_seconds());
+            let elapsed = now.duration_since(status.timestamp);
+            if elapsed.as_secs() > timeout_seconds {
+                log::warn!("玩家 {} 心跳超时 ({} 秒)", player_id, elapsed.as_secs());
                 timeout_players.push(player_id.clone());
             }
         }
@@ -733,6 +733,22 @@ impl Default for VoiceService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_voice_status_and_heartbeat_keep_wire_units() {
+        let old = serde_json::json!({
+            "player_id": "guest", "mic_enabled": true,
+            "timestamp": "2026-12-27T08:00:00.123456789+08:00"
+        });
+        let status: PlayerStatus = serde_json::from_value(old).unwrap();
+        let wire = serde_json::to_value(&status).unwrap();
+        assert_eq!(wire["timestamp"], "2026-12-27T00:00:00.123456789Z");
+        let heartbeat = SignalingMessage::Heartbeat {
+            player_id: status.player_id,
+            timestamp: status.timestamp.as_second(),
+        };
+        assert_eq!(serde_json::to_value(heartbeat).unwrap()["timestamp"], 1_798_329_600);
+    }
 
     #[tokio::test]
     async fn test_voice_service_creation() {
@@ -830,7 +846,7 @@ mod tests {
         let status = PlayerStatus {
             player_id: "player_123".to_string(),
             mic_enabled: true,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         };
 
         let result = service.broadcast_status(status.clone()).await;

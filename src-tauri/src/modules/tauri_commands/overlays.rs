@@ -294,7 +294,7 @@ pub async fn save_danmaku_image(data_url: String) -> Result<String, String> {
         .or_else(dirs::picture_dir)
         .or_else(dirs::home_dir)
         .ok_or_else(|| "找不到下载目录".to_string())?;
-    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let ts = jiff::Zoned::now().strftime("%Y%m%d_%H%M%S").to_string();
     let filename = format!("MCTier_弹幕图片_{}.{}", ts, ext);
     let path = dir.join(&filename);
     std::fs::write(&path, &bytes).map_err(|e| format!("保存失败: {}", e))?;

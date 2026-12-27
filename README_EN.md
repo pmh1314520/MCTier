@@ -262,8 +262,10 @@ The second script builds EasyTier v2.7.2 (`2d5d1c9e`) with the [UDP proxy reconn
 Optional smoke test: `python scripts/test-easytier-reconnect.py src-tauri/resources/binaries`. Three local processes check direct and two-hop UDP replies before and after restarting the sender, over both TCP and UDP transports. No TUN or administrator privileges are required.
 
 ### Step 2: Build
+Use stable Rust and Node.js 22. Keep the root `vendor/` directory with its licenses. The [Sherpa builder](vendor/sherpa-onnx-sys/README.md) requires `curl` and a bzip2-capable `tar`. To build offline, point `SHERPA_ONNX_ARCHIVE_DIR` at the official archives. SHA-256 verification applies to local archives as well.
+
 ```bash
-npm install
+npm ci
 npm run tauri dev
 # Build the Windows NSIS installer (recommended with the pinned Node runtime)
 npm run tauri build -- --bundles nsis --ci

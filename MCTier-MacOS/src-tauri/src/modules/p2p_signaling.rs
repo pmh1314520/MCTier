@@ -654,7 +654,7 @@ impl P2PSignalingService {
                 if let Some(player_id) = local_player_id.read().await.as_ref() {
                     let message = P2PMessage::Heartbeat {
                         player_id: player_id.clone(),
-                        timestamp: chrono::Utc::now().timestamp(),
+                        timestamp: jiff::Timestamp::now().as_second(),
                     };
 
                     if let Some(sock) = socket.read().await.as_ref() {

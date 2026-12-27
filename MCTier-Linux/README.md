@@ -34,7 +34,7 @@ chmod +x ./MCTier.AppImage
 
 ## 从源码构建
 
-准备 Git、Node.js（建议 22 LTS）、npm 和 Rust stable。以下命令在含有 `package.json`、`src-tauri/` 和 `MCTier-Linux/` 的仓库根目录执行：
+准备 Git、Node.js（建议 22 LTS）、npm 和 Rust stable。请保留仓库的 `vendor/` 目录。桌面端需要 WebKitGTK 4.1（≥ 2.40）、D-Bus 开发包、`curl`、`tar` 与 `bzip2`，登录会话需提供 Secret Service 才能使用系统凭据存储。以下命令在含有 `package.json`、`src-tauri/` 和 `MCTier-Linux/` 的仓库根目录执行：
 
 ```bash
 git clone https://github.com/pmh1314520/MCTier.git

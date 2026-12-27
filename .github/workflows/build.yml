@@ -96,7 +96,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential curl wget file unzip pkg-config \
+            build-essential curl wget file unzip tar bzip2 pkg-config libdbus-1-dev dbus-daemon \
             git cmake libclang-dev libpcap-dev protobuf-compiler libprotobuf-dev mold \
             libssl-dev libgtk-3-dev librsvg2-dev patchelf nasm \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
@@ -120,6 +120,9 @@ jobs:
           # CI 无 FUSE 时让 linuxdeploy/appimagetool 以解压模式运行
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: bash MCTier-Linux/scripts/build.sh
+      - name: Check argument delivery and lock release on a private D-Bus session
+        working-directory: src-tauri
+        run: dbus-run-session -- cargo test --locked --test linux_single_instance -- --ignored --exact dbus_setup_errors
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
