@@ -21,7 +21,7 @@ const bundle = await build({ entryPoints: [entry], bundle: true, format: 'esm', 
   b.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents:
     args.path.endsWith('signalingIdentity') ? 'export const isServerChallenge=x=>/^[a-f0-9]{64}$/.test(x); export const prepareSignalingIdentity=async()=>globalThis.registrationTestIdentity; export const signSignalingRegistration=async()=>({...globalThis.registrationTestIdentity, challengeSignature:"fixture-signature"});'
     : args.path.endsWith('version/appVersion') ? 'export const appVersion=()=>"3.9.5"; export const loadAppVersion=async()=>"3.9.5";'
-    : args.path.endsWith('P2PChatService') ? 'export const p2pChatService={setChatToken(){},reset(){},initialize(){}};'
+    : args.path.endsWith('P2PChatService') ? 'export const p2pChatService={setChatToken(token){globalThis.registrationTestToken?.(token)},reset(){},initialize(){}};'
     : args.path.endsWith('LobbySessionCoordinator') ? 'export const lobbySessionCoordinator={assertCurrent(ticket){if(ticket?.signal?.aborted) throw new DOMException("cancelled", "AbortError");},isCurrent(ticket){return !ticket?.signal?.aborted;}};'
     : args.path === '@tauri-apps/api/core' ? 'export const invoke=async(...args)=>globalThis.registrationTestInvoke?.(...args);'
     : stubs.get(args.path) ?? 'export const useAppStore={}; export const remoteControlService={}; export const screenShareService={}; export const danmakuService={};'
@@ -215,6 +215,36 @@ test('joining installs local credentials before the roster without granting an u
     client.chatPeers.clear();
     await assert.rejects(client.configureChatSession(), /missing from authoritative roster/);
   } finally { await f.dispose(); }
+});
+
+test('registration and rotation never open SSE before the native listener accepts the token', async () => {
+  const f = fixture();
+  const published = [];
+  let ready = deferred();
+  try {
+    delete f.client.configureChatSession;
+    f.client.virtualIp = '10.126.126.2';
+    f.client.localPlayerName = 'Desk';
+    globalThis.registrationTestToken = token => published.push(token);
+    globalThis.registrationTestInvoke = cmd => cmd === 'configure_p2p_chat' ? ready.promise : undefined;
+    const pending = f.client.connectToSignalingServer();
+    const socket = f.client.websocket;
+    socket.open(); socket.receive(f.challenge); await flush();
+    socket.receive(f.success); await flush();
+    assert.deepEqual(published, []);
+    ready.resolve(); await pending;
+    assert.deepEqual(published, [f.success.chatToken]);
+    ready = deferred();
+    const next = 'b'.repeat(64);
+    const rotate = f.client.handleWebSocketMessage({ type: 'chat-token-rotated', chatToken: next, chatTokenEpoch: 2 }, socket);
+    await flush();
+    assert.deepEqual(published, [f.success.chatToken]);
+    ready.resolve(); await rotate;
+    assert.deepEqual(published, [f.success.chatToken, next]);
+  } finally {
+    delete globalThis.registrationTestToken;
+    await f.dispose();
+  }
 });
 
 test('local registration failures retain their cause for the caller', async () => {

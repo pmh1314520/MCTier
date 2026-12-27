@@ -1,5 +1,27 @@
 import { screenBitrate, type ScreenShareQuality } from '../screenShare/quality';
 
+// Generated tracks and relayed tracks are not automatically identified as screens.
+// 'motion' lets Chromium turn small text into a low resolution camera stream.
+export function markScreenContent(track: MediaStreamTrack): void {
+  if (track.kind !== 'video') return;
+  try {
+    track.contentHint = 'detail';
+  } catch {
+    // A missing/read-only hint on an older WebView must not interrupt sharing.
+  }
+}
+
+// Request the smallest playout buffer; the engine still enforces the minimum
+// needed for jitter, loss recovery and decoding. Unsupported WebViews keep defaults.
+export function preferLiveScreen(receiver?: RTCRtpReceiver): void {
+  if (receiver?.track?.kind !== 'video') return;
+  try {
+    if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
+  } catch {
+    // Older engines may expose a read-only implementation.
+  }
+}
+
 // WebRTC chooses the actual encoder. Never remove codecs, rewrite SDP, or rely
 // on a GPU being present. A driver query must not hold up the answer indefinitely.
 export async function preferEfficientVideo(
@@ -55,12 +77,14 @@ export async function tuneVideoSenders(
     if (sender.track?.kind !== 'video') continue;
     // An answerer's codec order alone does not select its outgoing codec.
     // Only hint at an already negotiated format, on the sender we checked.
-    for (const attempt of ['avc', 'framerate', 'balanced'] as const) {
+    for (const attempt of ['avc', 'resolution', 'balanced', 'limits'] as const) {
       if (attempt === 'avc' && sender !== efficientAvcSender) continue;
       if (pc.signalingState === 'closed') return;
       try {
         const params = sender.getParameters();
-        params.degradationPreference = attempt === 'balanced' ? 'balanced' : 'maintain-framerate';
+        if (attempt !== 'limits') {
+          params.degradationPreference = attempt === 'balanced' ? 'balanced' : 'maintain-resolution';
+        }
         if (attempt === 'avc') {
           const codec = params.codecs?.find(c => c.mimeType.toLowerCase() === 'video/h264');
           if (!codec || params.encodings?.length !== 1) continue;
@@ -72,7 +96,7 @@ export async function tuneVideoSenders(
         break;
       } catch {
         // Retry with a fresh transaction ID, first without the codec hint, then
-        // without maintain-framerate. Unsupported hints must not fail a call.
+        // without the resolution preference, and finally with limits alone. Unsupported hints must not fail a call.
       }
     }
   }

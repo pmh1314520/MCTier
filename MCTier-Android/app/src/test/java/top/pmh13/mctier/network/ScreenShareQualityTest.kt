@@ -13,6 +13,13 @@ class ScreenShareQualityTest {
         assertEquals(1280 to 720, ScreenShareQuality(720).dimensions(0, 0))
     }
 
+    @Test fun desktopDetailBudgetRespectsManualLimitsAndPhoneAspect() {
+        assertEquals(8_000_000, ScreenShareQuality().maxBitrate())
+        assertEquals(4_000_000, ScreenShareQuality(1080, 60, 4).maxBitrate())
+        assertEquals(864 to 1920, ScreenShareQuality().dimensions(1080, 2400))
+        assertEquals(1920 to 864, ScreenShareQuality().dimensions(2400, 1080))
+    }
+
     @Test fun profilesHaveBoundedBitratesAndDoNotClampHighFrameRates() {
         for (resolution in ScreenShareQuality.resolutions) for (fps in ScreenShareQuality.frameRates) {
             val quality = ScreenShareQuality(resolution, fps)

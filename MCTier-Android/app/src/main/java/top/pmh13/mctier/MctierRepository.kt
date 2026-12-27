@@ -1820,7 +1820,7 @@ class MctierRepository(private val context: Context) {
                 delay(800)
                 if (generation != remoteControlAcceptGeneration || pendingRcRequest != req || _state.value.state != AppConnectionState.InLobby) return@launch
                 pendingRcRequest = null
-                remoteControlController?.accept(projectionData, req.sessionId, req.fromId, req.fromName)
+                remoteControlController?.accept(projectionData, req.sessionId, req.fromId, req.fromName, screenShareQuality())
             } finally {
                 if (generation == remoteControlAcceptGeneration) remoteControlAcceptJob = null
             }

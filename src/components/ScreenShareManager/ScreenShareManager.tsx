@@ -511,8 +511,8 @@ export const ScreenShareManager: React.FC = () => {
               onChange={bitrateMbps => setQuality(q => ({ ...q, bitrateMbps }))} />
           </div>
           <p style={{ fontSize: 12, margin: '8px 0 16px', opacity: 0.8 }}>
-            {tl(`当前码率上限 ${screenBitrate(quality) / 1_000_000} Mbps。低配或低带宽建议 720p/30 FPS；高帧率和 4K 需要更强的设备与上行带宽。实际画质和帧率受屏幕、编码器与网络限制，不会放大原画面。`,
-              `Bitrate limit: ${screenBitrate(quality) / 1_000_000} Mbps. Use 720p/30 FPS on slower devices or networks. High frame rates and 4K need more processing power and upload bandwidth. Actual quality depends on the display, encoder and network; the source is never upscaled.`)}
+            {tl(`保存的画质也用于本机被远程控制时的画面。当前码率上限 ${screenBitrate(quality) / 1_000_000} Mbps。低配或低带宽建议 720p/30 FPS；高帧率和 4K 需要更强的设备与上行带宽。实际画质和帧率受屏幕、编码器与网络限制，不会放大原画面。`,
+              `Saved settings also apply when sharing this screen for remote control. Bitrate limit: ${screenBitrate(quality) / 1_000_000} Mbps. Use 720p/30 FPS on slower devices or networks. High frame rates and 4K need more processing power and upload bandwidth. Actual quality depends on the display, encoder and network; the source is never upscaled.`)}
           </p>
           <div className="modal-option">
             <span>{tl('需要密码才能查看', 'Require a password to view')}</span>

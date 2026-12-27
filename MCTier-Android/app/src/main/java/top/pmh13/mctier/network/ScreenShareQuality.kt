@@ -13,7 +13,7 @@ data class ScreenShareQuality(
 
     fun maxBitrate(): Int {
         val q = normalized()
-        val base = mapOf(720 to 2, 1080 to 4, 1440 to 8, 2160 to 16).getValue(q.resolution)
+        val base = mapOf(720 to 4, 1080 to 8, 1440 to 16, 2160 to 32).getValue(q.resolution)
         return (if (q.bitrateMbps > 0) q.bitrateMbps else (base * q.frameRate / 30).coerceAtMost(64)) * 1_000_000
     }
 

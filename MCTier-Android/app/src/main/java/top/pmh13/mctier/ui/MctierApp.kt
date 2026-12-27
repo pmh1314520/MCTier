@@ -4590,7 +4590,7 @@ private fun ScreenTab(state: MctierUiState, repository: MctierRepository) {
                         { "$it FPS" }) { quality = quality.copy(frameRate = it) }
                     ScreenQualityChoice(L("码率上限", "Bitrate limit"), quality.bitrateMbps, ScreenShareQuality.bitrates,
                         { if (it == 0) L("自动推荐", "Recommended") else "$it Mbps" }) { quality = quality.copy(bitrateMbps = it) }
-                    Text(L("当前码率上限 ${quality.maxBitrate() / 1_000_000} Mbps。低配或低带宽建议 720p/30 FPS。实际画质和帧率受屏幕、编码器与网络限制，不会放大原画面。", "Bitrate limit: ${quality.maxBitrate() / 1_000_000} Mbps. Use 720p/30 FPS on slower devices or networks. Actual quality depends on the display, encoder and network; the source is never upscaled."),
+                    Text(L("保存的画质也用于本机被远程控制时的画面。当前码率上限 ${quality.maxBitrate() / 1_000_000} Mbps。低配或低带宽建议 720p/30 FPS。实际画质和帧率受屏幕、编码器与网络限制，不会放大原画面。", "Saved settings also apply when sharing this screen for remote control. Bitrate limit: ${quality.maxBitrate() / 1_000_000} Mbps. Use 720p/30 FPS on slower devices or networks. Actual quality depends on the display, encoder and network; the source is never upscaled."),
                         fontSize = 12.sp, color = TextPrimary.copy(alpha = 0.65f))
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {

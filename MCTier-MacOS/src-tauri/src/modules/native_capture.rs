@@ -28,6 +28,10 @@ pub struct CaptureInfo {
     pub source: Source,
     pub remote: bool,
 }
+#[cfg(any(windows, target_os = "macos", test))]
+#[path = "../../../../shared/screen_delta.rs"]
+mod screen_delta;
+
 type FrameReply = tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>;
 struct Session {
     recording: bool,
@@ -159,6 +163,7 @@ pub async fn native_capture_start(
                     &worker_info.source,
                     resolution,
                     frame_rate,
+                    !recording.unwrap_or(false),
                     &stop,
                     receive,
                     ready_tx,

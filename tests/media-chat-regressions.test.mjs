@@ -200,7 +200,7 @@ test('WebRTC prioritizes efficient H264 only when offered, retaining RTX and all
   const applied = [], tuning = [];
   const sender = { track: { kind: 'video', getSettings: () => ({width: 1920, height: 1080}) },
     getParameters: () => ({ encodings: [{rid:'x'}] }), setParameters: async params => {
-      tuning.push(params); if (params.degradationPreference === 'maintain-framerate') throw new Error('not supported');
+      tuning.push(params); if (params.degradationPreference === 'maintain-resolution') throw new Error('not supported');
     } };
   const transceiver = { sender, setCodecPreferences: list => applied.push(list) };
   const pc = { getTransceivers: () => [transceiver], getSenders: () => [sender, {track:{kind:'audio'}}] };
@@ -229,7 +229,7 @@ test('WebRTC prioritizes efficient H264 only when offered, retaining RTX and all
     await preferEfficientVideo(pc, offer, q);
     assert.equal(applied.length, 1);
     await tuneVideoSenders(pc, {maxFramerate: 60});
-    assert.deepEqual(tuning.map(t => t.degradationPreference), ['maintain-framerate','balanced']);
+    assert.deepEqual(tuning.map(t => t.degradationPreference), ['maintain-resolution','balanced']);
     assert.deepEqual(tuning.at(-1).encodings, [{ rid:'x', maxFramerate:60 }]);
   } finally {
     if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator);
@@ -240,7 +240,26 @@ test('WebRTC prioritizes efficient H264 only when offered, retaining RTX and all
 });
 
 
-test('answerer selects only negotiated AVC and keeps the frame-rate hint if selection fails', async () => {
+test('unsupported screen hints still apply bitrate and FPS, preserving negotiated scaling', async () => {
+  const { tuneVideoSenders, markScreenContent, preferLiveScreen } = await load('../src/services/webrtc/videoEncoding.ts');
+  const track = Object.freeze({kind:'video'});
+  markScreenContent(track);
+  preferLiveScreen(Object.freeze({track, jitterBufferTarget: null}));
+  const audio = {track: {kind:'audio'}, jitterBufferTarget: null};
+  preferLiveScreen(audio);
+  assert.equal(audio.jitterBufferTarget, null);
+  const attempts = [];
+  const sender = { track, getParameters: () => ({encodings:[{rid:'a', scaleResolutionDownBy:2}]}),
+    setParameters: async p => {
+      attempts.push(p);
+      if (p.degradationPreference) throw Error('unsupported');
+    } };
+  await tuneVideoSenders({ getSenders: () => [sender] }, {maxFramerate:30, maxBitrate:4000000});
+  assert.deepEqual(attempts.map(p => p.degradationPreference), ['maintain-resolution', 'balanced', undefined]);
+  assert.deepEqual(attempts.at(-1).encodings, [{rid:'a', scaleResolutionDownBy:2, maxFramerate:30, maxBitrate:4000000}]);
+});
+
+test('answerer selects only negotiated AVC and keeps the resolution hint if selection fails', async () => {
   const { tuneVideoSenders } = await load('../src/services/webrtc/videoEncoding.ts');
   const avc = { mimeType: 'video/H264', clockRate: 90000, payloadType: 103, sdpFmtpLine: 'packetization-mode=1' };
   const vp8 = { mimeType: 'video/VP8', clockRate: 90000, payloadType: 96 };
@@ -260,7 +279,7 @@ test('answerer selects only negotiated AVC and keeps the frame-rate hint if sele
   rejectCodec = true;
   await tuneVideoSenders(pc, { maxBitrate: 4000000 }, sender);
   assert.deepEqual(calls.map(p => p.transactionId), [0, 1, 2]);
-  assert.equal(calls[2].degradationPreference, 'maintain-framerate');
+  assert.equal(calls[2].degradationPreference, 'maintain-resolution');
   assert.deepEqual(calls[2].encodings, [{ rid: 'only', maxBitrate: 4000000 }]);
   await tuneVideoSenders(pc, {}, { ...sender });
   formats = [vp8];

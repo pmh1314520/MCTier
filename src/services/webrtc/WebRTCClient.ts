@@ -1122,6 +1122,8 @@ export class WebRTCClient {
       this.localPlayerId,
       this.virtualIp
     );
+    // Start/rotate the self stream only after configure_p2p_chat installed this
+    // token and bound the listener. An earlier fetch could fail and wait 2s.
     p2pChatService.setChatToken(this.chatToken || undefined);
   }
 
@@ -1185,7 +1187,6 @@ export class WebRTCClient {
 
     this.chatToken = token;
     this.chatTokenEpoch = numericEpoch;
-    p2pChatService.setChatToken(token);
     return 'accepted';
   }
 
@@ -1298,7 +1299,6 @@ export class WebRTCClient {
           this.peerSessionGenerations.clear();
           this.authoritativePlayers.clear();
           this.authoritativeSnapshotVersion = 0;
-          p2pChatService.setChatToken(message.chatToken);
           // Every member must install the authenticated HTTP session as soon as
           // register-success arrives. Waiting for players-list made the first
           // chat/file request race the roster event and produced HTTP 401.

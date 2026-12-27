@@ -645,21 +645,7 @@ class ScreenShareController(
                         pc.setLocalDescription(object : SimpleSdpObserver() {
                             override fun onSetSuccess() {
                                 if (outboundConnections[connectionKey] !== pc) return
-                                // Apply after negotiation; keep relay streams independent of local capture preferences.
-                                if (isOwner) {
-                                    runCatching {
-                                        outboundSenders[connectionKey]?.let { sender ->
-                                            val params = sender.parameters
-                                            params.degradationPreference = org.webrtc.RtpParameters.DegradationPreference.BALANCED
-                                            params.encodings.forEach { encoding ->
-                                                encoding.maxBitrateBps = captureQuality.maxBitrate()
-                                                encoding.maxFramerate = captureQuality.frameRate
-                                                encoding.scaleResolutionDownBy = 1.0
-                                            }
-                                            if (!sender.setParameters(params)) Log.w(TAG, "Screen quality parameters rejected by encoder")
-                                        }
-                                    }.onFailure { Log.w(TAG, "Screen quality configuration failed", it) }
-                                }
+                                outboundSenders[connectionKey]?.configureScreenVideo(if (isOwner) captureQuality else null)
                                 sendSignal(
                                     SignalingEnvelope(
                                         type = "screen-share-answer", from = localPlayerId, to = from, shareId = shareId,

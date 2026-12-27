@@ -147,6 +147,7 @@ function setup() {
   globalThis.clearTimeout = globalThis.window.clearTimeout;
   globalThis.fetch = (_url, options) => new Promise((_resolve, reject) => {
     streams.push(options.signal);
+    globalThis.chatFixture.request = { url: _url, options };
     options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
   });
   globalThis.chatFixture = { invoke: async () => [] };
@@ -154,6 +155,31 @@ function setup() {
   chat.setChatToken('a'.repeat(64)); chat.startPolling();
   return { timers, streams, received, close: async () => { chat.reset(); await flush(); Object.assign(globalThis, original); } };
 }
+
+test('desktop SSE uses only the allowed token header and delivers public and private messages before history', async () => {
+  const f = setup();
+  try {
+    const { url, options } = globalThis.chatFixture.request;
+    assert.equal(url, 'http://10.126.126.1:14540/api/chat/stream');
+    assert.equal(options.cache, 'no-store');
+    // Script-supplied Cache-Control triggers a preflight for a header the LAN server disallows.
+    assert.deepEqual(Object.fromEntries(new Headers(options.headers)), {
+      accept: 'text/event-stream', 'x-mctier-chat-token': 'a'.repeat(64),
+    });
+    const room = message('room-text'), direct = { ...message('direct-text'), recipient_id: 'self' };
+    const payload = new TextEncoder().encode([room, direct, { ...direct, id: 'other', recipient_id: 'other' }]
+      .map(m => `data: ${JSON.stringify(m)}\r\n\r\n`).join(''));
+    globalThis.fetch = async () => new Response(new ReadableStream({ start(c) {
+      c.enqueue(payload.slice(0, 7)); c.enqueue(payload.slice(7)); c.close();
+    } }));
+    chat.setChatToken('b'.repeat(64));
+    await flush();
+    assert.deepEqual(f.received.map(m => m.id), ['room-text', 'direct-text']);
+    globalThis.chatFixture.invoke = async () => [room, direct];
+    await chat.reconcileHistory();
+    assert.equal(f.received.length, 2);
+  } finally { await f.close(); }
+});
 
 test('token rotation retains history recovery and delivers once even when SSE is silent', async () => {
   const f = setup();

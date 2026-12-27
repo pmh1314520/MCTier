@@ -284,7 +284,9 @@ test('a streamless video track opens the desktop viewer', async () => {
   remoteControlService.requestControl('peer', 'Peer');
   await remoteControlService.handleAccept(mocks.sent.at(-1).sessionId, 'peer', 'local');
   const track = { kind: 'video' };
-  peerConnections[0].ontrack({ track, streams: [] });
+  const receiver = { track, jitterBufferTarget: null };
+  peerConnections[0].ontrack({ track, receiver, streams: [] });
+  assert.equal(receiver.jitterBufferTarget, 0);
   const streamEvent = mocks.events.find((event) => event.type === 'rc-stream');
   assert.deepEqual(streamEvent.detail.stream.tracks, [track]);
   remoteControlService.stopControl(false);
@@ -382,24 +384,27 @@ test('Android delayed accept is invalidated across lobby lifecycle changes', () 
 });
 
 
-test('controlled video prefers frame rate without requiring codec APIs or changing the offer', async () => {
+test('controlled video prefers screen detail without requiring codec APIs or changing the offer', async () => {
   const track = {kind:'video', stop() {}};
   const mocks = installBrowserMocks({ capture: async () => ({ getTracks: () => [track], getVideoTracks: () => [track] }) });
   const { remoteControlService: service } = await loadService(mocks.websocket);
   const proto = globalThis.RTCPeerConnection.prototype;
-  let preference;
+  let preference, encoding;
   proto.addTrack = () => {};
   proto.setRemoteDescription = async function(description) { this.remoteDescription = description; };
   proto.createAnswer = async () => ({type: 'answer', sdp: 'answer'});
   proto.getSenders = () => [{track, getParameters: () => ({encodings:[{}]}), setParameters: async params => {
     preference = params.degradationPreference;
+    encoding = params.encodings[0];
   }}];
   service.initialize('local', 'Local', mocks.websocket);
   try {
     service.handleRequest('sid-1', 'controller', 'Controller', 'local');
     await service.acceptControl('sid-1', 'controller', 'Controller');
     await service.handleOffer('sid-1', 'controller', 'local', 'a=rtpmap:104 H264/90000');
-    assert.equal(preference, 'maintain-framerate');
+    assert.equal(preference, 'maintain-resolution');
+    assert.equal(track.contentHint, 'detail');
+    assert.deepEqual(encoding, { maxBitrate: 8_000_000, maxFramerate: 30 });
     assert.equal(mocks.sent.at(-1).type, 'remote-control-answer');
   } finally { service.stopControl(false); }
 });

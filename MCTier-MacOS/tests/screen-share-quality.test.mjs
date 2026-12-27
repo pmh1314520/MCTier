@@ -21,6 +21,7 @@ test('all high frame rate profiles keep their requested FPS and bounded bitrate'
       assert.deepEqual(screenSenderLimits(q, false), {});
     }
   }
+  assert.equal(screenBitrate({ resolution: 1080, frameRate: 30, bitrateMbps: 0 }), 8_000_000);
   assert.equal(screenBitrate({ resolution: 2160, frameRate: 120, bitrateMbps: 0 }), 64_000_000);
   assert.equal(screenBitrate({ resolution: 2160, frameRate: 120, bitrateMbps: 8 }), 8_000_000);
 });
@@ -65,7 +66,8 @@ test('real sharing service applies 4K/120 capture and encoding limits after nego
     assert.equal(captureOptions.frameRate, 120);
     assert.equal(captureOptions.resolution, 2160);
     await service.handleOffer({ shareId, playerId: 'viewer', playerName: 'Viewer', requirePassword: false, sdp: 'offer' });
-    assert.equal(outgoing.degradationPreference, 'maintain-framerate');
+    assert.equal(track.contentHint, 'detail');
+    assert.equal(outgoing.degradationPreference, 'maintain-resolution');
     assert.equal(outgoing.encodings[0].maxFramerate, 120);
     assert.equal(outgoing.encodings[0].maxBitrate, 32_000_000);
     service.stopSharing(shareId);
@@ -77,9 +79,12 @@ test('real sharing service applies 4K/120 capture and encoding limits after nego
     service.activeShares.set(shareId, { id: shareId, playerId: 'owner' });
     service.remoteStreams.set(shareId, stream);
     service.expectedDownstreams.set(shareId, new Map([['viewer', 1]]));
+    track.contentHint = '';
     outgoing = null;
     await service.handleOffer({ shareId, playerId: 'viewer', playerName: 'Viewer', requirePassword: false, sdp: 'offer', routeVersion: 1 });
     assert.ok(outgoing);
+    assert.equal(track.contentHint, 'detail');
+    assert.equal(outgoing.degradationPreference, 'maintain-resolution');
     assert.equal(outgoing.encodings[0].maxFramerate, undefined);
     assert.equal(outgoing.encodings[0].maxBitrate, undefined);
 

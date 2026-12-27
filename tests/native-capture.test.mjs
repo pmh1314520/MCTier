@@ -346,6 +346,51 @@ test('remote control uses the same generated video frames as sharing and retains
   assert.equal(f.nativeStop, 1);
 });
 
+function patch(width, height, runs) {
+  const buf = new ArrayBuffer(8 + runs.reduce((n, [, data]) => n + 8 + data.length, 0));
+  const view = new DataView(buf);
+  view.setUint32(0, width | 0x80000000, true);
+  view.setUint32(4, height, true);
+  let pos = 8;
+  for (const [offset, data] of runs) {
+    view.setUint32(pos, offset, true);
+    view.setUint32(pos + 4, data.length, true);
+    new Uint8Array(buf, pos + 8, data.length).set(data);
+    pos += 8 + data.length;
+  }
+  return buf;
+}
+
+test('native partial updates preserve untouched pixels, resize and repeat the last complete image', async () => {
+  for (const remote of [false, true]) {
+    const f = setup(true), pending = f.api.requestNativeScreen(quality, remote);
+    f.select();
+    const stream = await pending;
+    f.next.resolve(packet(32, 16)); await flush();
+    f.next.resolve(patch(32, 16, [[0, [1, 2, 3, 255]], [2044, [4, 5, 6, 255]]])); await flush();
+    f.next.resolve(patch(32, 16, [[4, [7, 8, 9, 255]]])); await flush();
+    f.advanceTime(1000); f.next.resolve(new ArrayBuffer(0)); await flush();
+    assert.equal(f.generatedFrames.length, 5);
+    const pixels = f.generatedFrames.at(-1).pixels;
+    assert.deepEqual([...pixels.slice(0, 8)], [1, 2, 3, 255, 7, 8, 9, 255]);
+    assert.ok(pixels.slice(8, -4).every(c => c === 127));
+    assert.deepEqual([...pixels.slice(-4)], [4, 5, 6, 255]);
+    stream.getTracks()[0].stop();
+  }
+});
+
+test('native delta rejects missing, stale, truncated, misaligned and overlapping references', () => {
+  const { mergeCapturePacket: merge } = setup().api;
+  const pixel = [1, 2, 3, 4];
+  const good = patch(32, 16, [[0, pixel]]);
+  assert.throws(() => merge(new ArrayBuffer(0), good), /Invalid/);
+  assert.throws(() => merge(packet(16, 32), good), /Invalid/);
+  for (const invalid of [good.slice(0, 12), good.slice(0, -1), patch(32, 16, [[2048, pixel]]),
+    patch(32, 16, [[1, pixel]]), patch(32, 16, [[0, []]]), patch(32, 16, [[0, pixel], [0, pixel]])]) {
+    assert.throws(() => merge(packet(32, 16), invalid), /Invalid/);
+  }
+});
+
 test('static native sources repeat the latest frame so late viewers receive a picture', async () => {
   const f = setup(true), pending = f.api.requestNativeScreen(quality);
   f.select(); const stream = await pending;

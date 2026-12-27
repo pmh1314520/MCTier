@@ -94,6 +94,38 @@ export function decodeCaptureFrame(
   return { width, height, pixels: new Uint8ClampedArray(buffer, 8) };
 }
 
+/** Apply native changes only to the previous full frame of this capture session.
+ * IPC is ordered with one outstanding request; an invalid patch ends the session. */
+export function mergeCapturePacket(previous: ArrayBuffer, packet: ArrayBuffer): ArrayBuffer {
+  if (!packet.byteLength) return previous;
+  if (packet.byteLength < 8) throw new Error('Truncated capture frame');
+  const view = new DataView(packet);
+  const width = view.getUint32(0, true);
+  if (!(width & 0x80000000)) return packet; // Full frames are validated by decodeCaptureFrame.
+  const frame = decodeCaptureFrame(previous);
+  if (!frame || (width & 0x7fffffff) !== frame.width || view.getUint32(4, true) !== frame.height ||
+      packet.byteLength <= 8 || packet.byteLength >= previous.byteLength) {
+    throw new Error('Invalid capture delta base');
+  }
+  const bytes = new Uint8Array(packet);
+  let lastEnd = 0;
+  let runs = 0;
+  for (let pos = 8; pos < bytes.length;) {
+    if (pos + 8 > bytes.length || ++runs > 2048) throw new Error('Invalid capture delta header');
+    const offset = view.getUint32(pos, true);
+    const size = view.getUint32(pos + 4, true);
+    pos += 8;
+    if (size === 0 || size % 4 !== 0 || offset % 4 !== 0 || offset < lastEnd ||
+        offset + size > frame.pixels.byteLength || pos + size > bytes.length) {
+      throw new Error('Invalid capture delta range');
+    }
+    frame.pixels.set(bytes.subarray(pos, pos + size), offset);
+    pos += size;
+    lastEnd = offset + size;
+  }
+  return previous;
+}
+
 type GeneratedTrack = MediaStreamTrack & { writable: WritableStream<VideoFrame> };
 type GeneratorConstructor = new (options: { kind: 'video' }) => GeneratedTrack;
 
@@ -199,7 +231,7 @@ export async function requestNativeScreen(
       throw new Error('Native capture track unavailable');
     // Consumers already stop MediaStream tracks on leave/error; also release native resources.
     track.stop = () => stop();
-    track.contentHint = 'motion';
+    if (recording) track.contentHint = 'motion';
     if (writer) {
       if (!(await deliver(first))) throw new Error('No capture frame received');
     } else canvasTrack!.requestFrame();
@@ -212,7 +244,7 @@ export async function requestNativeScreen(
           // Native worker paces to the requested FPS; never queue an unbounded stream of IPC frames.
           const packet = await invoke<ArrayBuffer>('native_capture_frame', { id: info.id });
           if (stopped) return;
-          if (packet.byteLength) latestPacket = packet;
+          latestPacket = mergeCapturePacket(latestPacket, packet);
           // A new viewer still needs a first frame when the chosen window is entirely static.
           if (packet.byteLength || Date.now() - lastDeliveredAt >= 1000) {
             await deliver(latestPacket);

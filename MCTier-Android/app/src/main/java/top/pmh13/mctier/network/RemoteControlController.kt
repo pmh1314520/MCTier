@@ -51,6 +51,7 @@ class RemoteControlController(
     private val factory: PeerConnectionFactory
 
     private var pc: PeerConnection? = null
+    private var captureQuality = ScreenShareQuality()
     private var capturer: ScreenCapturerAndroid? = null
     private var videoSource: VideoSource? = null
     private var localVideoTrack: VideoTrack? = null
@@ -455,7 +456,10 @@ class RemoteControlController(
     }
 
     /** 用户接受（被控端）：启动屏幕采集并发送 accept，等待控制端 offer */
-    fun accept(projectionData: Intent, sid: String, fromId: String, _fromName: String) {
+    fun accept(
+        projectionData: Intent, sid: String, fromId: String, _fromName: String,
+        quality: ScreenShareQuality = ScreenShareQuality(),
+    ) {
         val pending = pendingRequest ?: return
         if (pending.sessionId != sid || pending.controllerId != fromId || role != "idle") return
         pendingRequest = null
@@ -464,6 +468,7 @@ class RemoteControlController(
         controllerId = fromId
         controllerName = pending.controllerName
         updateScreenSize()
+        captureQuality = quality.normalized()
         startCapture(projectionData, sid)
         if (localVideoTrack == null) {
             stop(notify = true)
@@ -475,16 +480,27 @@ class RemoteControlController(
 
     private fun startCapture(permissionData: Intent, expectedSessionId: String) {
         runCatching {
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getMetrics(metrics)
-            val width = metrics.widthPixels.coerceAtMost(1280)
-            val height = metrics.heightPixels.coerceAtMost(2280)
+            val quality = captureQuality
+            val (width, height) = quality.dimensions(screenW.toInt(), screenH.toInt())
             val helper = SurfaceTextureHelper.create("MCTierRcCapture", eglBase.eglBaseContext)
             surfaceHelper = helper
             val source = factory.createVideoSource(true)
+            source.adaptOutputFormat(width, height, quality.frameRate)
             videoSource = source
             val cap = ScreenCapturerAndroid(permissionData, object : MediaProjection.Callback() {
+                override fun onCapturedContentResize(contentWidth: Int, contentHeight: Int) {
+                    watchdog.post {
+                        if (sessionId != expectedSessionId || role != "controlled" || videoSource !== source) return@post
+                        if (contentWidth <= 0 || contentHeight <= 0) return@post
+                        updateScreenSize()
+                        val (w, h) = quality.dimensions(contentWidth, contentHeight)
+                        runCatching {
+                            source.adaptOutputFormat(w, h, quality.frameRate)
+                            capturer?.changeCaptureFormat(w, h, quality.frameRate)
+                        }.onFailure { Log.w(TAG, "Remote screen resize failed", it) }
+                    }
+                }
+
                 override fun onStop() {
                     Log.i(TAG, "MediaProjection 已停止")
                     if (role == "controlled" && sessionId == expectedSessionId) stop(notify = true)
@@ -492,7 +508,7 @@ class RemoteControlController(
             })
             capturer = cap
             cap.initialize(helper, context, source.capturerObserver)
-            cap.startCapture(width, height, 20)
+            cap.startCapture(width, height, quality.frameRate)
             localVideoTrack = factory.createVideoTrack("rc-screen-$localPlayerId", source)
             Log.i(TAG, "远控屏幕采集已启动 ${width}x$height")
         }.onFailure { Log.e(TAG, "远控屏幕采集失败: ${it.message}", it) }
@@ -575,7 +591,7 @@ class RemoteControlController(
             connection.close()
             return
         }
-        connection.addTrack(track, listOf("rc-stream-$localPlayerId"))
+        val screenSender = connection.addTrack(track, listOf("rc-stream-$localPlayerId"))
         connection.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
                 val callbackPc = currentConnection() ?: run {
@@ -596,6 +612,7 @@ class RemoteControlController(
                                     callbackPc.close()
                                     return
                                 }
+                                screenSender?.configureScreenVideo(captureQuality)
                                 sendSignal(SignalingEnvelope(type = "remote-control-answer", from = localPlayerId, to = expectedControllerId, sessionId = expectedSessionId, answer = SdpPayload(desc.type.canonicalForm(), desc.description)))
                                 if (!isCurrentConnection(expectedSessionId, expectedControllerId, callbackPc)) return
                                 onActive?.invoke(controllerName ?: "")

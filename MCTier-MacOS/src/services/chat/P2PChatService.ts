@@ -230,9 +230,10 @@ class P2PChatService {
         method: 'GET',
         headers: {
           Accept: 'text/event-stream',
-          'Cache-Control': 'no-cache',
           'x-mctier-chat-token': this.chatToken,
         },
+        // An explicit Cache-Control header fails the LAN server's CORS preflight.
+        // Use Fetch's cache mode so only the token requires preflight approval.
         cache: 'no-store',
         signal: controller.signal,
       });
