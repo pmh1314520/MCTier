@@ -1445,8 +1445,8 @@ private fun LobbyScreen(state: MctierUiState, repository: MctierRepository) {
         while (isActive) {
             val st = repository.state.value
             val rows = st.players.filter { it.id != st.playerId }.map { p ->
-                val latency = st.qualityFor(p)?.latencyMs?.toLong()
-                GameHudOverlay.HudRow(p.name, latency, p.speaking, false)
+                val sample = st.qualityFor(p)
+                GameHudOverlay.HudRow(p.name, sample?.latencyMs?.toLong(), p.speaking, false, sample?.estimated == true)
             }
             GameHudOverlay.update(rows)
             kotlinx.coroutines.delay(350)
@@ -2480,6 +2480,7 @@ private fun PlayersTab(state: MctierUiState, repository: MctierRepository) {
                                 if (lat != null) {
                                     Spacer(Modifier.width(8.dp))
                                     val (latText, latColor) = when {
+                                        sample.estimated -> "≈${lat}ms" to TextPrimary.copy(alpha = 0.7f)
                                         lat < 100 -> "${lat}ms" to GrassGreen
                                         lat < 250 -> "${lat}ms" to Color(0xFFFFD24A)
                                         else -> "${lat}ms" to Color(0xFFFA8C16)

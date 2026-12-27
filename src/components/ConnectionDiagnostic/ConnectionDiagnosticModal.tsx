@@ -29,6 +29,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
     return [{
       name, ip, connType: connectionTypes[ip] ?? 'unknown',
       latency: sample?.latencyMs ?? null,
+      estimated: sample?.estimated === true,
       // Failed TCP checks do not measure packet loss on an established route.
       loss: sample?.status === 'online' ? sample.lossRate : 0,
       measured: sample?.status === 'online' || sample?.status === 'unreachable',
@@ -36,7 +37,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
   });
 
   // 整体评分与建议
-  const reachable = rows.filter((r) => typeof r.latency === 'number');
+  const reachable = rows.filter((r) => !r.estimated && typeof r.latency === 'number');
   const relayCount = rows.filter((r) => r.connType === 'relay').length;
   const offlineCount = rows.filter(r => r.measured && r.latency === null).length;
   const noSample = rows.filter(r => !r.measured).length;
@@ -44,8 +45,8 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
     reachable.length > 0
       ? Math.round(reachable.reduce((s, r) => s + (r.latency || 0), 0) / reachable.length)
       : null;
-  const hasMeasurements = rows.length > noSample;
-  const maxLoss = rows.reduce((m, r) => Math.max(m, r.loss), 0);
+  const hasMeasurements = reachable.length + offlineCount > 0;
+  const maxLoss = reachable.reduce((m, r) => Math.max(m, r.loss), 0);
 
   // 探测不可达会降低连接诊断分数，但不代表信令大厅成员已离开。
   // 评分（0~100）：基础100，中继/高延迟/丢包/探测不可达扣分
@@ -63,11 +64,14 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
   if (rows.length === 0) {
     // no-op
   } else {
+    if (rows.some(r => r.estimated)) {
+      suggestions.push(tl('≈ 为中继路径估算值，不计入平均延迟或评分。', '≈ marks a relay estimate, excluded from the average and score.'));
+    }
     if (relayCount > 0)
       suggestions.push(
         tl(
-          `${relayCount} 位成员走中继(非直连)，延迟更高。可在高级设置尝试开启「KCP 代理 / QUIC 代理」，或关闭「禁用 P2P / 禁用 UDP 打洞」以促成直连。`,
-          `${relayCount} member(s) are relayed (not P2P). Try enabling KCP/QUIC proxy or disabling "Disable P2P / Disable UDP hole punching" in advanced settings to get direct connections.`
+          `${relayCount} 位成员通过中继连接。若希望直连，可在高级设置中检查是否禁用了 P2P 或 UDP 打洞。`,
+          `${relayCount} member(s) use a relay. For direct connections, check whether P2P or UDP hole punching is disabled in Advanced Settings.`
         )
       );
     if (avgLatency !== null && avgLatency > 150)
@@ -181,7 +185,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
                 {r.connType === 'unknown' && <Tag>{tl('未知', 'Unknown')}</Tag>}
                 <Tag
                   color={
-                    !r.measured ? 'default' : r.latency === null
+                    !r.measured || r.estimated ? 'default' : r.latency === null
                       ? 'red'
                       : r.latency < 80
                         ? 'green'
@@ -190,7 +194,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
                           : 'orange'
                   }
                 >
-                  {!r.measured ? tl('检测中', 'Checking') : r.latency === null ? tl('探测超时', 'Probe timeout') : `${r.latency}ms`}
+                  {!r.measured ? tl('检测中', 'Checking') : r.latency === null ? tl('探测超时', 'Probe timeout') : `${r.estimated ? '≈' : ''}${r.latency}ms`}
                 </Tag>
                 {r.loss > 0 && (
                   <Tag color="volcano">
@@ -203,8 +207,8 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
 
           <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 12 }}>
             {tl(
-              '优先显示 EasyTier 路由延迟，缺少有效数据时使用聊天端口的 TCP 探测。连续三轮都无法确认可达才显示超时，不代表成员已离开大厅。',
-              'EasyTier RTT is preferred, with chat-port TCP probes as a fallback. Three failed rounds indicate a timeout, not that a member has left.'
+              '直连优先使用 EasyTier 延迟，中继优先使用聊天端口的 TCP 实测延迟。连续三轮都无法确认可达才显示超时，不代表成员已离开大厅。',
+              'Direct links prefer EasyTier RTT; relayed links prefer measured chat-port TCP RTT. Three failed rounds indicate a timeout, not that a member has left.'
             )}
           </div>
           <div

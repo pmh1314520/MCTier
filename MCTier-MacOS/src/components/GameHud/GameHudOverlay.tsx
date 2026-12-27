@@ -9,7 +9,8 @@ import './GameHudOverlay.css';
 interface HudPeer {
   playerId: string;
   name: string;
-  ping: number | null; // ms，null=不可达
+  ping: number | null; // ms，null 表示无延迟数据
+  estimated: boolean;
   loss: number; // 丢包率 0~100
   speaking: boolean;
   self: boolean;
@@ -38,6 +39,7 @@ function normalizeHudPeers(value: unknown): HudPeer[] {
         playerId,
         name: sanitizeUntrustedText(peer.name, 64).trim() || tl('未知玩家', 'Unknown player'),
         ping: numberOrNull(peer.ping),
+        estimated: peer.estimated === true,
         loss: Math.max(0, Math.min(100, numberOrNull(peer.loss) ?? 0)),
         speaking: peer.speaking === true,
         self: peer.self === true,
@@ -221,10 +223,10 @@ export const GameHudOverlay: React.FC = () => {
                     ↓{p.down || 0} ↑{p.up || 0}
                   </span>
                 ) : null}
-                <span className="hud-ping" style={{ color: pingColor(p.ping) }}>
+                <span className="hud-ping" style={{ color: p.estimated ? '#9aa0a6' : pingColor(p.ping) }}>
                   {p.ping === null || p.ping === undefined
                     ? tl('暂无延迟数据', 'No RTT')
-                    : `${p.ping}ms`}
+                    : `${p.estimated ? '≈' : ''}${p.ping}ms`}
                   {p.loss > 0 && typeof p.ping === 'number' ? ` · ${p.loss}%` : ''}
                 </span>
                 <button

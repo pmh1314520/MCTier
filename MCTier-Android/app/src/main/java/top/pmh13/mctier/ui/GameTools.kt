@@ -130,20 +130,20 @@ fun GameQuickConnectDialog(state: MctierUiState, onDismiss: () -> Unit) {
     )
 }
 
-private data class DiagRow(val id: String, val name: String, val latency: Int?, val loss: Int?, val timedOut: Boolean, val hasIp: Boolean)
+private data class DiagRow(val id: String, val name: String, val latency: Int?, val loss: Int?, val timedOut: Boolean, val hasIp: Boolean, val estimated: Boolean)
 
 /** Share the lobby/HUD samples instead of running a separate, TCP-only test. */
 @Composable
 fun ConnectionDiagnosticDialog(state: MctierUiState, onDismiss: () -> Unit) {
     val result = state.players.filter { it.id != state.playerId }.map { p ->
         val sample = state.qualityFor(p)
-        DiagRow(p.id, p.name, sample?.latencyMs, sample?.tcpFailurePercent, sample?.timedOut == true, !p.virtualIp.isNullOrBlank())
+        DiagRow(p.id, p.name, sample?.latencyMs, sample?.tcpFailurePercent, sample?.timedOut == true, !p.virtualIp.isNullOrBlank(), sample?.estimated == true)
     }
-    val measured = result.filter { it.latency != null || it.timedOut }
+    val measured = result.filter { !it.estimated && (it.latency != null || it.timedOut) }
     val reachable = measured.mapNotNull { it.latency }
-    val offline = measured.size - reachable.size
+    val offline = measured.count { it.timedOut }
     val avg = reachable.takeIf { it.isNotEmpty() }?.average()?.toInt()
-    val maxLoss = measured.mapNotNull { it.loss }.maxOrNull() ?: 0
+    val maxLoss = measured.filterNot { it.timedOut }.mapNotNull { it.loss }.maxOrNull() ?: 0
     var score = 100
     if (avg != null) { if (avg > 200) score -= 30 else if (avg > 100) score -= 15 }
     score -= offline * 25
@@ -151,6 +151,7 @@ fun ConnectionDiagnosticDialog(state: MctierUiState, onDismiss: () -> Unit) {
     score = score.coerceIn(0, 100)
 
     val suggestions = buildList {
+        if (result.any { it.estimated }) add(L("≈ 为中继路径估算值，不计入平均延迟或评分。", "≈ marks a relay estimate, excluded from the average and score."))
         if (measured.isNotEmpty()) {
             if (avg != null && avg > 150) add(L("平均延迟偏高，可尝试更换更近的节点或开启「延迟优先」。", "High average latency. Try a closer node or enable Latency First."))
             if (maxLoss >= 50) add(L("部分 TCP 探测未收到响应，建议检查 WiFi 信号或改用更稳定的网络。", "Some TCP probes failed. Check Wi-Fi or use a more stable network."))
@@ -188,6 +189,7 @@ fun ConnectionDiagnosticDialog(state: MctierUiState, onDismiss: () -> Unit) {
                                 ) {
                                     Text(r.name, color = TextPrimary, modifier = Modifier.weight(1f), maxLines = 1)
                                     val (text, color) = when {
+                                        r.estimated -> "≈${r.latency}ms" to TextPrimary.copy(alpha = 0.7f)
                                         r.latency != null -> "${r.latency}ms" to when {
                                             r.latency < 80 -> GrassGreen
                                             r.latency < 200 -> Color(0xFFF59E0B)

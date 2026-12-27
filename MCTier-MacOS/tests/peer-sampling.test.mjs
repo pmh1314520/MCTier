@@ -74,3 +74,26 @@ test('manual diagnostics share the lobby round, and a previous session cannot ov
   assert.equal(timers.size, 0);
   assert.equal(refreshQuality.current, null);
 });
+
+test('relay path cost never overrides a measured round trip or masquerades as measured latency', () => {
+  // Two unmeasured hops in 2.7.2 can report 2 × 500 ms while the route warms up.
+  const route = { ip, connType: 'relay', latencyMs: 1000, lossRate: 0 };
+  const failed = { ip, latencyMs: null, lossRate: 100 };
+  for (const latencyMs of [0, 12, 1000, 1400]) {
+    const result = peerQuality(route, { ip, latencyMs, lossRate: 0 }, 2);
+    assert.equal(result.latencyMs, latencyMs);
+    assert.equal(result.estimated, false);
+    assert.equal(result.failures, 0);
+  }
+  for (const probe of [failed, undefined, { ip, latencyMs: NaN }]) {
+    const estimate = peerQuality(route, probe, 2);
+    assert.equal(estimate.estimated, true);
+    assert.equal(estimate.status, 'online');
+    assert.equal(estimate.lossRate, 0);
+    assert.equal(estimate.latencyMs, 1000);
+  }
+  const direct = peerQuality({ ...route, connType: 'p2p' }, { ip, latencyMs: 5 });
+  assert.equal(direct.latencyMs, 1000);
+  assert.equal(direct.estimated, false);
+  assert.equal(peerQuality({ ...route, lossRate: 100 }, failed, 2).status, 'unreachable');
+});

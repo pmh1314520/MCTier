@@ -23,6 +23,7 @@ data class PeerQuality(
     val tcpFailurePercent: Int?,
     val connectionType: String?,
     val failedRounds: Int,
+    val estimated: Boolean = false,
 ) {
     val timedOut: Boolean get() = failedRounds >= 3
 }
@@ -36,7 +37,9 @@ internal fun peerQuality(route: PeerRoute?, probe: PeerProbe?, previous: PeerQua
     }
     // A route RTT confirms reachability even if the chat port drops all probes.
     val loss = probe?.failurePercent?.takeIf { probe.latencyMs != null || failures >= 3 }
-    return PeerQuality(latency, loss, route?.type, failures)
+    // A relay path cost can include default weights before individual hops are measured.
+    val estimated = route?.type == "relay" && probe?.latencyMs == null && latency != null
+    return PeerQuality(latency, loss, route?.type, failures, estimated)
 }
 
 // A failed chat-port probe is not in itself evidence of tunnel packet loss.

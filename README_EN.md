@@ -45,6 +45,8 @@
 
 MCTier is built on EasyTier and WebRTC to bring devices on different networks into a single virtual LAN. It is not a Minecraft-only tool, nor limited to gaming; whenever you need cross-network access to LAN services, ad-hoc collaboration, voice chat, folder sharing or screen sharing, you can spin up a lightweight lobby with MCTier.
 
+**[3.11.0 release notes (Chinese)](docs/CHANGELOG-3.11.0.md)**: Upgrades EasyTier to 2.7.2 and fixes stale addresses after reconnects and out-of-order private messages across devices. In diagnostics, `≈` marks a relay estimate. Estimates do not count toward the average latency or score.
+
 Typical use cases include:
 
 - LAN game multiplayer, such as Minecraft, Terraria, Don't Starve, and more.
@@ -169,7 +171,7 @@ Screenshots are grouped by desktop and mobile and laid out compactly to avoid an
 
 ### Advanced & More
 
-- **EasyTier advanced network config**: Global and per-lobby advanced options (KCP/QUIC proxy, latency-first, P2P/hole-punching toggles), plus exit-node settings like SOCKS5 and port forwarding.
+- **EasyTier advanced network config**: Global and per-lobby advanced options (KCP/QUIC proxy, latency-first, P2P/hole-punching toggles), plus exit-node settings like SOCKS5 and port forwarding. UDP FEC and UPnP are off by default. FEC adds traffic; enable UPnP only on trusted networks.
 - **Physical-device binding**: EasyTier advanced settings can bind a selected physical network device and pass the correct binding argument when starting the network.
 - **Local statistics**: Purely local stats for play time, join/host counts, active hours and a most-played-with ranking — never uploaded to any server.
 - **Onboarding wizard**: On first launch, step through environment checks (permissions, firewall, security software) with one-click fixes.

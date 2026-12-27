@@ -316,6 +316,7 @@ export const MiniWindow: React.FC = () => {
           speaking: speaking.has(p.id),
           muted: muted.has(p.id),
           ping,
+          estimated: !self && rate?.estimated === true,
           loss,
           down: self ? 0 : rate?.down || 0,
           up: self ? 0 : rate?.up || 0,
@@ -2284,7 +2285,7 @@ export const MiniWindow: React.FC = () => {
                                           </span>
                                         );
                                       }
-                                      const color =
+                                      const color = q.estimated ? '#9aa0a6' :
                                         lat === null
                                           ? '#ff4d4f'
                                           : lat < 80
@@ -2293,7 +2294,7 @@ export const MiniWindow: React.FC = () => {
                                               ? '#faad14'
                                               : '#ff7a45';
                                       const text =
-                                        lat === null ? tl('不可达', 'Unreachable') : `${lat}ms`;
+                                        lat === null ? tl('不可达', 'Unreachable') : `${q.estimated ? '≈' : ''}${lat}ms`;
                                       return (
                                         <span
                                           title={
@@ -2302,7 +2303,9 @@ export const MiniWindow: React.FC = () => {
                                                   '虚拟IP上的聊天端口探测失败，不代表该成员已离开大厅',
                                                   'The chat-port probe over the virtual IP failed; this does not mean the member left the lobby'
                                                 )
-                                              : tl(`延迟 ${lat}ms`, `Latency ${lat}ms`)
+                                              : q.estimated
+                                                ? tl(`中继路径估算 ${lat}ms`, `Estimated relay path: ${lat}ms`)
+                                                : tl(`延迟 ${lat}ms`, `Latency ${lat}ms`)
                                           }
                                           style={{
                                             display: 'inline-flex',

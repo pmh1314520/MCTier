@@ -38,6 +38,21 @@ class PeerQualityTest {
         assertEquals(19, peerQuality(route, PeerProbe(19, 0), live).latencyMs)
     }
 
+    @Test fun relayCostIsOnlyAnEstimateUnlessWeGetAnEndToEndReply() {
+        val route = PeerRoute("relay", 1000)
+        val fallback = peerQuality(route, timeout, null)
+        assertTrue(fallback.estimated)
+        assertFalse(fallback.timedOut)
+        assertNull(fallback.tcpFailurePercent)
+        for (ms in listOf(0, 12, 1000, 1400)) {
+            val measured = peerQuality(route, PeerProbe(ms, 0), fallback)
+            assertFalse(measured.estimated)
+            assertEquals(ms, measured.latencyMs)
+        }
+        assertFalse(peerQuality(PeerRoute("p2p", 1000), timeout, null).estimated)
+        assertFalse(peerQuality(null, timeout, fallback).estimated)
+    }
+
     @Test fun addressOrSessionChangeCannotInheritOldFailures() {
         val p = Player("p", "Alex", "10.126.126.2", sessionGeneration = 7L)
         val samples = mapOf(p.peerKey()!! to PeerQuality(null, 100, null, 3))
