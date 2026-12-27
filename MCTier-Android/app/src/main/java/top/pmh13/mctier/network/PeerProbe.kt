@@ -7,8 +7,37 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import top.pmh13.mctier.data.ChatServerPort
+import top.pmh13.mctier.data.Player
 
 internal data class PeerProbe(val latencyMs: Int?, val failurePercent: Int)
+
+// Never carry samples through an address change or a same-IP reconnect.
+data class PeerKey(val playerId: String, val ip: String, val generation: Long?)
+
+internal fun Player.peerKey(): PeerKey? = virtualIp?.takeIf { it.isNotBlank() }?.let {
+    PeerKey(id, it, sessionGeneration)
+}
+
+data class PeerQuality(
+    val latencyMs: Int?,
+    val tcpFailurePercent: Int?,
+    val connectionType: String?,
+    val failedRounds: Int,
+) {
+    val timedOut: Boolean get() = failedRounds >= 3
+}
+
+internal fun peerQuality(route: PeerRoute?, probe: PeerProbe?, previous: PeerQuality?): PeerQuality {
+    val latency = probe?.latencyMs ?: route?.latencyMs?.takeIf { it > 0 }
+    val failures = when {
+        latency != null -> 0
+        probe == null -> previous?.failedRounds ?: 0 // No sample, not a timeout.
+        else -> ((previous?.failedRounds ?: 0) + 1).coerceAtMost(3)
+    }
+    // A route RTT confirms reachability even if the chat port drops all probes.
+    val loss = probe?.failurePercent?.takeIf { probe.latencyMs != null || failures >= 3 }
+    return PeerQuality(latency, loss, route?.type, failures)
+}
 
 // A failed chat-port probe is not in itself evidence of tunnel packet loss.
 // Ignore unassigned addresses and limit simultaneous sockets even in a large lobby.

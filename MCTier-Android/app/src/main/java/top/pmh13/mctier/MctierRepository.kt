@@ -29,6 +29,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import top.pmh13.mctier.network.LobbyAddress
+import top.pmh13.mctier.network.PeerKey
+import top.pmh13.mctier.network.PeerQuality
+import top.pmh13.mctier.network.peerKey
+import top.pmh13.mctier.network.peerQuality
+import top.pmh13.mctier.network.probeLobbyPeers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,9 +161,7 @@ data class MctierUiState(
     val countdownRunning: Boolean = false,
     val downloadedFiles: List<String> = emptyList(),
     val downloadProgress: Map<String, Int> = emptyMap(), // 文件名 -> 下载进度(0~100)
-    val playerLatencies: Map<String, Int> = emptyMap(), // playerId -> 延迟ms，-1=不可达
-    val playerLossRates: Map<String, Int> = emptyMap(), // playerId -> 丢包率(%)
-    val playerConnTypes: Map<String, String> = emptyMap(), // playerId -> "p2p"|"relay"
+    val peerSamples: Map<PeerKey, PeerQuality> = emptyMap(),
     val versionError: top.pmh13.mctier.data.VersionAlert? = null, // 服务器要求最低版本不满足，强制更新并禁止建/进大厅
     val startupUpdateChecked: Boolean = false, // 完成、失败或超时后才放行启动赞助提示
     val updateAvailable: AvailableUpdate? = null, // Gitee 检测到的新版本号和更新日志（可选更新）
@@ -178,7 +181,9 @@ data class MctierUiState(
     val emojiBuiltinError: String? = null,
     val emojiBuiltinDownloaded: Int = 0,
     val emojiBuiltinTotal: Int = 0,
-)
+) {
+    fun qualityFor(player: Player): PeerQuality? = player.peerKey()?.let { peerSamples[it] }
+}
 
 enum class RecallChatResult { Success, Expired, Unavailable }
 
@@ -396,27 +401,23 @@ class MctierRepository(private val context: Context) {
         ioScope.launch {
             while (true) {
                 delay(5000)
+                val generation = lobbyLifecycleGeneration
                 val st = _state.value
-                if (st.state == AppConnectionState.InLobby) {
-                    val others = st.players.filter { it.id != st.playerId && !it.virtualIp.isNullOrBlank() }
-                    val routes = networkController.peerRoutes()
-                    val latencyResults = mutableMapOf<String, Int>()
-                    val lossResults = mutableMapOf<String, Int>()
-                    val connResults = mutableMapOf<String, String>()
-                    val probes = top.pmh13.mctier.network.probeLobbyPeers(others.mapNotNull { it.virtualIp })
-                    others.forEach { player ->
-                        val probe = probes[player.virtualIp]
-                        val latency = probe?.latencyMs ?: routes[player.virtualIp]?.latencyMs
-                        if (probe != null || latency != null) latencyResults[player.id] = latency ?: -1
-                        if (probe != null && (probe.latencyMs != null || latency == null)) {
-                            lossResults[player.id] = probe.failurePercent
-                        }
-                    }
-                    others.forEach { p -> routes[p.virtualIp]?.let { connResults[p.id] = it.type } }
-                    _state.update { latest ->
-                        if (latest.state != AppConnectionState.InLobby || latest.lobby?.id != st.lobby?.id ||
-                            latest.playerId != st.playerId || latest.players.map { it.id to it.virtualIp } != st.players.map { it.id to it.virtualIp }) latest
-                        else latest.copy(playerLatencies = latencyResults, playerLossRates = lossResults, playerConnTypes = connResults)
+                if (st.state != AppConnectionState.InLobby) continue
+                val peers = st.players.filter { it.id != st.playerId }.mapNotNull { it.peerKey() }
+                val probes = probeLobbyPeers(peers.map { it.ip })
+                if (!isCurrentLobbyGeneration(generation)) continue
+                val routes = if (peers.isEmpty()) emptyMap() else networkController.peerRoutes()
+                val samples = peers.associateWith { key ->
+                    peerQuality(routes[key.ip], probes[key.ip], st.peerSamples[key])
+                }
+                _state.update { latest ->
+                    if (!isCurrentLobbyGeneration(generation) || latest.state != AppConnectionState.InLobby ||
+                        latest.lobby?.id != st.lobby?.id || latest.lobby?.virtualIp != st.lobby?.virtualIp ||
+                        latest.playerId != st.playerId) latest
+                    else {
+                        val active = latest.players.mapNotNull { it.peerKey() }.toSet()
+                        latest.copy(peerSamples = samples.filterKeys { it in active })
                     }
                 }
             }
@@ -631,7 +632,7 @@ class MctierRepository(private val context: Context) {
                 if (!isCurrentLobbyGeneration(generation)) return@launch
                 stopLobbyResources()
                 if (!isCurrentLobbyGeneration(generation)) return@launch
-                _state.update { it.copy(state = AppConnectionState.Connecting, error = null, playerId = identityId) }
+                _state.update { it.copy(state = AppConnectionState.Connecting, error = null, playerId = identityId, peerSamples = emptyMap()) }
                 runCatching {
                     LobbyAddress.recover(addressAttempt, preferredHost = settings.preferredVirtualIpHost) { attempt ->
                         var accepted = false
@@ -844,7 +845,7 @@ class MctierRepository(private val context: Context) {
                 lobby = null,
                 players = emptyList(),
                 chatMessages = emptyList(),
-                playerLatencies = emptyMap(), playerLossRates = emptyMap(), playerConnTypes = emptyMap(),
+                peerSamples = emptyMap(),
                 chatReady = false,
                 chatConnectionError = null,
                 unreadChatMessages = emptyMap(),

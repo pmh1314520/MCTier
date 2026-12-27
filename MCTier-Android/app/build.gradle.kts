@@ -198,6 +198,7 @@ val jvmSecurityHardeningTest by tasks.registering(JavaExec::class) {
     mainClass.set("org.junit.runner.JUnitCore")
     args("top.pmh13.mctier.network.LobbyAddressTest")
     args("top.pmh13.mctier.network.EasyTierConfigTest")
+    args("top.pmh13.mctier.network.PeerQualityTest")
     args("top.pmh13.mctier.network.ScreenShareQualityTest")
     args("top.pmh13.mctier.network.QuarkDailyAttemptTest")
     args("top.pmh13.mctier.network.QuarkMobileLoginTest")

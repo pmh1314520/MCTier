@@ -1445,7 +1445,7 @@ private fun LobbyScreen(state: MctierUiState, repository: MctierRepository) {
         while (isActive) {
             val st = repository.state.value
             val rows = st.players.filter { it.id != st.playerId }.map { p ->
-                val latency = st.playerLatencies[p.id]?.takeIf { it >= 0 }?.toLong()
+                val latency = st.qualityFor(p)?.latencyMs?.toLong()
                 GameHudOverlay.HudRow(p.name, latency, p.speaking, false)
             }
             GameHudOverlay.update(rows)
@@ -2439,7 +2439,7 @@ private fun PlayersTab(state: MctierUiState, repository: MctierRepository) {
                         )
                         // 连接模式（在头像下方显示，节省横向空间）
                         if (!isMe) {
-                            val conn = state.playerConnTypes[player.id]
+                            val conn = state.qualityFor(player)?.connectionType
                             if (!conn.isNullOrBlank()) {
                                 Spacer(Modifier.height(3.dp))
                                 val (ct, cc) = if (conn == "p2p") "P2P" to GrassGreen else L("中继", "Relay") to Color(0xFFFA8C16)
@@ -2475,10 +2475,9 @@ private fun PlayersTab(state: MctierUiState, repository: MctierRepository) {
                                 },
                             )
                             if (!isMe) {
-                                val lat = state.playerLatencies[player.id]
-                                val loss = state.playerLossRates[player.id]
-                                // 优先显示延迟（探测到有效延迟即说明可达）；仅当延迟超时且有丢包时才显示丢包
-                                if (lat != null && lat >= 0) {
+                                val sample = state.qualityFor(player)
+                                val lat = sample?.latencyMs
+                                if (lat != null) {
                                     Spacer(Modifier.width(8.dp))
                                     val (latText, latColor) = when {
                                         lat < 100 -> "${lat}ms" to GrassGreen
@@ -2488,12 +2487,7 @@ private fun PlayersTab(state: MctierUiState, repository: MctierRepository) {
                                     Box(Modifier.clip(RoundedCornerShape(6.dp)).background(latColor.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
                                         Text(latText, fontSize = 10.sp, color = latColor)
                                     }
-                                } else if (loss != null && loss in 1..99) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(DangerRed.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
-                                        Text(L("丢包${loss}%", "Loss ${loss}%"), fontSize = 10.sp, color = DangerRed)
-                                    }
-                                } else if (lat != null) {
+                                } else if (sample?.timedOut == true) {
                                     Spacer(Modifier.width(8.dp))
                                     Box(Modifier.clip(RoundedCornerShape(6.dp)).background(DangerRed.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
                                         Text(L("超时", "Timeout"), fontSize = 10.sp, color = DangerRed)
