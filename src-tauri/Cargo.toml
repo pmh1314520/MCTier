@@ -1,9 +1,11 @@
 [package]
 name = "mctier"
-version = "3.10.0"
+version = "3.11.0"
 description = "MCTier - Minecraft 虚拟局域网联机工具"
 authors = ["MCTier Team"]
 edition = "2021"
+publish = false
+license = "LicenseRef-MCTier-NonCommercial"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -19,15 +21,15 @@ tauri-build = { version = "2", features = [] }
 embed-resource = "3"
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tauri = { version = "2.13.1", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-shell = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-deep-link = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { path = "../vendor/tauri-plugin-single-instance" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["full"] }
+serde_json = "1.0.157"
+tokio = { version = "1.53.3", features = ["full"] }
 tokio-tungstenite = "0.24"
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = "0.3"
@@ -35,24 +37,23 @@ thiserror = "2"
 log = "0.4"
 env_logger = "0.11"
 dirs = "5"
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2", features = ["serde"] }
 regex = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 rand = "0.8"
 reqwest = { version = "0.12", features = ["blocking", "stream", "json", "cookies"] }
 cookie_store = "0.22"
-rfd = "0.15"
+rfd = "0.18"
 urlencoding = "2.1"
 base64 = "0.22"
 # 聊天鉴权：每个成员一对 P-256 密钥，消息由私钥签名、接收方用信令下发的
 # 公钥验签。选 P-256 而非 Ed25519 是为了与 Android 端互通——Android 的
 # `KeyPairGenerator("Ed25519")` 要 API 33+，而本项目 minSdk 为 26，
 # secp256r1 + SHA256withECDSA 则在所有支持的系统版本上都可用。
-p256 = { version = "0.13", features = ["ecdh"] }
+p256 = { version = "0.14", features = ["ecdh"] }
 hkdf = "0.12"
 sha2 = "0.10"
 aes-gcm = "0.10"
-keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 # 高性能文件传输
 bytes = "1"
 dashmap = "6"
@@ -63,29 +64,39 @@ tower = "0.4"
 tower-http = { version = "0.5", features = ["fs", "cors", "trace"] }
 async-stream = "0.3"
 # ZIP 压缩
-zip = "2"
-calamine = "0.31"
+zip = { version = "9.1", default-features = false, features = [
+    "deflate", "deflate64", "bzip2-rs", "lzma", "xz", "zstd", "time", "aes-crypto",
+] }
+calamine = "0.41"
 sherpa-onnx = "=1.13.8"
 flate2 = "1"
 hound = "3.5"
 mctier-image-optimizer = { path = "../shared/image-optimizer" }
+
+# Preserve the existing Credential Manager and Keychain entry formats.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # Linux 专用：WebKitGTK 的 MediaStream/WebRTC 开关默认关闭，且 wry 未处理
 # permission-request 信号，必须直接操作底层 WebView 才能拿到麦克风/摄像头能力。
-# 版本需与 tauri 2.x 依赖的 wry 所用 webkit2gtk 保持一致（2.x → webkit2gtk-4.1）。
+# 版本需与 tauri 2.x 依赖的 wry 所用 webkit2gtk 保持一致（Rust crate 3.x → WebKitGTK 4.1）。
 [target.'cfg(target_os = "linux")'.dependencies]
 # 特性与 tauri 自身对 webkit2gtk 的声明保持一致（v2_40 链式包含 v2_4）。
 # 不能省：set_enable_media_stream / set_enable_mediasource 由 v2_4 门控，
 # 若只依赖 cargo 的特性合并，将来 tauri 调整特性就会突然编译失败。
-webkit2gtk = { version = "2.0", features = ["v2_40"] }
+webkit2gtk = { version = "3", features = ["v2_40"] }
+# Select the encrypted, synchronous Secret Service backend directly. The keyring
+# 3 crypto feature also resolves the obsolete async backend into Cargo.lock.
+keyring-core = "1.1.1"
+dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
-webview2-com = "0.38.2"
-windows-core-webview = { package = "windows-core", version = "0.61" }
-wasapi = "0.23"
+webview2-com = "0.39.1"
+windows-core-webview = { package = "windows-core", version = "0.62" }
+wasapi = "0.25"
 windows = { version = "0.58", features = [
     "Win32_Media_Audio",
     "Foundation",
@@ -119,8 +130,21 @@ windows = { version = "0.58", features = [
 # 发布构建：剥离符号，避免二进制中残留调试信息与开发机绝对路径（见 issue #17 第 11 条）
 [profile.release]
 strip = true
+# Exercise the patched plugin against the same versions as the shipped app.
+[[test]]
+name = "linux_single_instance"
+path = "../vendor/tauri-plugin-single-instance/tests/dbus_errors.rs"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tauri = { version = "2.13.1", default-features = false, features = ["test"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service"] }
+
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
 # 仅测试需要：tower 的 util 特性提供 ServiceExt::oneshot，用于直接驱动 axum Router 断言 CORS 响应头
 tower = { version = "0.4", features = ["util"] }
+
+[patch.crates-io]
+# Same upstream bindings, with hash-verified desktop archives only.
+sherpa-onnx-sys = { path = "../vendor/sherpa-onnx-sys" }

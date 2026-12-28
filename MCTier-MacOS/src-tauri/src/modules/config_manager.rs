@@ -110,6 +110,11 @@ pub struct EasyTierAdvancedConfig {
     pub use_smoltcp: bool,
 
     // ========== 协议优化 ==========
+    /// Keep FEC and automatic router port mappings opt-in for existing profiles.
+    #[serde(default)]
+    pub enable_udp_fec: bool,
+    #[serde(default)]
+    pub allow_upnp: bool,
     /// 是否启用 KCP 代理
     pub enable_kcp_proxy: bool,
     /// 是否禁用 KCP 输入
@@ -235,6 +240,8 @@ impl Default for EasyTierAdvancedConfig {
             use_smoltcp: false,
 
             // 协议优化
+            enable_udp_fec: false,
+            allow_upnp: false,
             enable_kcp_proxy: false,
             disable_kcp_input: false,
             enable_quic_proxy: false,
@@ -900,7 +907,7 @@ impl ConfigManager {
         }
 
         // 生成备份文件名（带时间戳）
-        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+        let timestamp = jiff::Zoned::now().strftime("%Y%m%d_%H%M%S").to_string();
         let backup_path = self
             .config_path
             .with_file_name(format!("mctier_config_backup_{}.json", timestamp));

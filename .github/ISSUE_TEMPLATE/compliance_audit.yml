@@ -31,7 +31,7 @@ body:
     attributes:
       label: 涉及版本或提交
       description: 版本号、tag 或 commit SHA 均可
-      placeholder: v3.10.0 / 提交 SHA
+      placeholder: v3.11.0 / 提交 SHA
     validations:
       required: true
   - type: textarea

@@ -44,14 +44,28 @@ jobs:
       - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
-      - name: Install protoc
-        uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
-        with:
-          tool: protoc
+      # Windows runners no longer guarantee an unzip executable. Verify the
+      # official archive before using the built-in PowerShell extractor.
+      - name: Install protoc (Windows x64)
+        run: |
+          $version = '36.2'
+          $digest = 'f0c128dc0d8492eceece83bb459a4c0e316764b929ffbf1aa416357fd644edd3'
+          $zip = Join-Path $env:RUNNER_TEMP "protoc-$version-win64.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "protoc-$version"
+          Invoke-WebRequest "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-win64.zip" -OutFile $zip -MaximumRetryCount 3
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $digest) { throw 'protoc SHA256 mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          if ((& "$dir/bin/protoc.exe" --version) -ne "libprotoc $version") { throw 'Unexpected protoc version' }
+          "$dir/bin" >> $env:GITHUB_PATH
+          "PROTOC=$dir/bin/protoc.exe" >> $env:GITHUB_ENV
+          "PROTOC_INCLUDE=$dir/include" >> $env:GITHUB_ENV
       - name: Fetch third-party driver binaries (wintun / WinDivert)
         run: .\scripts\fetch-binaries.ps1
       - name: Build Npcap-free EasyTier binaries
         run: .\scripts\build-easytier-npcap-free.ps1
+      - name: Check direct and relayed UDP replies after a peer restart (no TUN)
+        timeout-minutes: 6
+        run: python scripts/test-easytier-reconnect.py src-tauri/resources/binaries
       - name: Stage pinned sherpa-onnx archive
         run: |
           $metadata = cargo metadata --no-deps --format-version 1 --manifest-path src-tauri/Cargo.toml | ConvertFrom-Json
@@ -82,7 +96,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential curl wget file unzip pkg-config \
+            build-essential curl wget file unzip tar bzip2 pkg-config libdbus-1-dev dbus-daemon \
+            git cmake libclang-dev libpcap-dev protobuf-compiler libprotobuf-dev mold \
             libssl-dev libgtk-3-dev librsvg2-dev patchelf nasm \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
             libfuse2t64
@@ -94,14 +109,20 @@ jobs:
       - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
-      - name: Fetch EasyTier Linux binaries
+      - name: Build patched EasyTier Linux binaries
         run: bash MCTier-Linux/scripts/fetch-binaries.sh
+      - name: Check direct and relayed UDP replies after a peer restart (no TUN)
+        timeout-minutes: 6
+        run: python3 scripts/test-easytier-reconnect.py src-tauri/resources/binaries/linux
       - name: Build and bundle (deb + AppImage)
         # 脚本内含 npm ci、类型检查、前端/Rust 测试与 tauri build
         env:
           # CI 无 FUSE 时让 linuxdeploy/appimagetool 以解压模式运行
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: bash MCTier-Linux/scripts/build.sh
+      - name: Check argument delivery and lock release on a private D-Bus session
+        working-directory: src-tauri
+        run: dbus-run-session -- cargo test --locked --test linux_single_instance -- --ignored --exact dbus_setup_errors
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -137,12 +158,33 @@ jobs:
       - uses: swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: MCTier-MacOS/src-tauri
-      - name: Install build tools (cmake / protobuf)
-        run: brew install cmake protobuf
+      # The Intel runner can spend most of the job rebuilding Homebrew protobuf.
+      # Use the same pinned compiler on both architectures, with its own headers.
+      - name: Prepare cmake and pinned universal protoc (macOS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v cmake >/dev/null || brew install cmake
+          cmake --version
+          version=36.2
+          digest=83d0dc80672f53486f54299bca6177159f9cad1fd54d4d3143eeea53c4423e1b
+          zip="${RUNNER_TEMP}/protoc-${version}-osx-universal_binary.zip"
+          dir="${RUNNER_TEMP}/protoc-${version}"
+          curl -fsSL --retry 3 --max-time 120 "https://github.com/protocolbuffers/protobuf/releases/download/v${version}/protoc-${version}-osx-universal_binary.zip" -o "$zip"
+          echo "$digest  $zip" | shasum -a 256 -c -
+          ditto -x -k "$zip" "$dir"
+          test -f "$dir/include/google/protobuf/descriptor.proto"
+          test "$("$dir/bin/protoc" --version)" = "libprotoc $version"
+          echo "$dir/bin" >> "$GITHUB_PATH"
+          echo "PROTOC=$dir/bin/protoc" >> "$GITHUB_ENV"
+          echo "PROTOC_INCLUDE=$dir/include" >> "$GITHUB_ENV"
       - name: Build DMG
         # 脚本内含 EasyTier 源码构建、npm ci、测试与 tauri build
         working-directory: MCTier-MacOS
         run: bash scripts/build.sh
+      - name: Check direct and relayed UDP replies after a peer restart (no TUN)
+        timeout-minutes: 6
+        run: python3 scripts/test-easytier-reconnect.py MCTier-MacOS/src-tauri/resources/binaries/macos/${{ matrix.arch }}-apple-darwin
       - name: Upload artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

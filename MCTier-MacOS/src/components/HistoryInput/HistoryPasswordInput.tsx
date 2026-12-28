@@ -1,7 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Input } from 'antd';
-import type { InputRef } from 'antd';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
 import './HistoryInput.css';
@@ -17,10 +15,7 @@ interface HistoryPasswordInputProps {
   disabled?: boolean;
 }
 
-/**
- * 带历史记录的密码输入框组件
- * 支持保存和显示输入历史，眼睛图标在输入框内部
- */
+/** Never save or offer past passwords. */
 export const HistoryPasswordInput: React.FC<HistoryPasswordInputProps> = ({
   value,
   onChange,
@@ -30,83 +25,10 @@ export const HistoryPasswordInput: React.FC<HistoryPasswordInputProps> = ({
   disabled = false,
 }) => {
   useTranslation();
-  const [showHistory, setShowHistory] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [history, setHistory] = useState<string[]>([]);
-  const [filteredHistory, setFilteredHistory] = useState<string[]>([]);
-  const inputRef = useRef<InputRef>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  // Password history is intentionally disabled. Remove legacy entries during
-  // migration so a shared webview/local profile does not retain secrets.
   useEffect(() => {
-    setHistory([]);
-    setFilteredHistory([]);
-    localStorage.removeItem(`mctier_history_${historyKey}`);
+    try { localStorage.removeItem(`mctier_history_${historyKey}`); } catch { /* Storage disabled. */ }
   }, [historyKey]);
-
-  // 根据当前输入值过滤历史记录
-  useEffect(() => {
-    if (!value || value.trim() === '') {
-      setFilteredHistory(history);
-    } else {
-      const filtered = history.filter(item =>
-        item.toLowerCase().includes(value.toLowerCase())
-      );
-      setFilteredHistory(filtered);
-    }
-  }, [value, history]);
-
-  // 点击外部关闭历史记录
-  useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
-        setShowHistory(false);
-      }
-    };
-
-    if (showHistory) {
-      document.addEventListener('mousedown', handleClickOutside);
-    }
-
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, [showHistory]);
-
-  const handleFocus = () => {
-    setShowHistory(true);
-  };
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const newValue = e.target.value;
-    onChange?.(newValue);
-  };
-
-  const handleSelectHistory = (item: string) => {
-    onChange?.(item);
-    setShowHistory(false);
-    inputRef.current?.focus();
-  };
-
-  const handleBlur = (e: React.FocusEvent<HTMLInputElement>) => {
-    const currentValue = e.target.value?.trim();
-    
-    // Do not persist password values or maintain a password history.
-    void currentValue;
-
-    // 延迟关闭，以便点击历史记录项时能够触发
-    setTimeout(() => {
-      setShowHistory(false);
-    }, 200);
-  };
-
-  const handleClearHistory = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setHistory([]);
-    localStorage.removeItem(`mctier_history_${historyKey}`);
-    setShowHistory(false);
-  };
 
   const togglePasswordVisibility = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -115,15 +37,12 @@ export const HistoryPasswordInput: React.FC<HistoryPasswordInputProps> = ({
   };
 
   return (
-    <div className="history-input-container" ref={containerRef}>
+    <div className="history-input-container">
       <div className="password-input-wrapper">
         <Input
-          ref={inputRef}
           type={showPassword ? 'text' : 'password'}
           value={value}
-          onChange={handleChange}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
+          onChange={event => onChange?.(event.target.value)}
           placeholder={placeholder}
           size={size}
           disabled={disabled}
@@ -134,7 +53,9 @@ export const HistoryPasswordInput: React.FC<HistoryPasswordInputProps> = ({
           type="button"
           className="password-toggle-btn"
           onClick={togglePasswordVisibility}
-          tabIndex={-1}
+          aria-label={showPassword ? tl('隐藏密码', 'Hide password') : tl('显示密码', 'Show password')}
+          disabled={disabled}
+          aria-pressed={showPassword}
         >
           {showPassword ? (
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -149,44 +70,6 @@ export const HistoryPasswordInput: React.FC<HistoryPasswordInputProps> = ({
           )}
         </button>
       </div>
-      
-      <AnimatePresence>
-        {showHistory && filteredHistory.length > 0 && (
-          <motion.div
-            className="history-dropdown"
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.2 }}
-          >
-            <div className="history-header">
-              <span className="history-title">{tl('历史记录', 'History')}</span>
-              <button
-                className="history-clear-btn"
-                onClick={handleClearHistory}
-                type="button"
-              >
-                {tl('清空', 'Clear')}
-              </button>
-            </div>
-            <div className="history-list">
-              {filteredHistory.map((item, index) => (
-                <motion.div
-                  key={index}
-                  className="history-item"
-                  onClick={() => handleSelectHistory(item)}
-                  initial={{ opacity: 0, x: -10 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  transition={{ delay: index * 0.03 }}
-                  whileHover={{ backgroundColor: 'rgba(90, 148, 40, 0.15)' }}
-                >
-                  {'•'.repeat(Math.min(item.length, 20))}
-                </motion.div>
-              ))}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 };

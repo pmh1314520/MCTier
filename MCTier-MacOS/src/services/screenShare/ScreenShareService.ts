@@ -1,3 +1,4 @@
+import { markScreenContent, preferLiveScreen, preferEfficientVideo, tuneVideoSenders } from '../webrtc/videoEncoding';
 /**
  * 屏幕共享服务
  * 基于WebRTC实现P2P屏幕共享
@@ -164,12 +165,6 @@ class ScreenShareService {
       stream = await requestNativeScreen(this.localQuality, false, captureAbort.signal);
       if (captureAbort.signal.aborted) throw new DOMException('Cancelled', 'AbortError');
       this.localStream = stream;
-
-      const videoTrack = this.localStream.getVideoTracks()[0];
-      if (videoTrack) {
-        // Native D3D scales before IPC; sender limits still bound WebRTC bitrate/FPS.
-        videoTrack.contentHint = 'motion';
-      }
 
       console.log('✅ [ScreenShareService] 屏幕捕获成功');
 
@@ -435,6 +430,7 @@ class ScreenShareService {
 
         // 监听远程流
         pc.ontrack = (event) => {
+          preferLiveScreen(event.receiver);
           console.log('✅ [ScreenShareService] 收到远程屏幕流');
           const stream = event.streams?.[0] ?? new MediaStream([event.track]);
           const resolveWhenMediaArrives = async () => {
@@ -1221,6 +1217,8 @@ class ScreenShareService {
         return;
       }
       const track = event.track;
+      preferLiveScreen(event.receiver);
+      markScreenContent(track); // A reroute can replace the source of an existing relay.
       let stableStream = this.remoteStreams.get(shareId);
       if (!stableStream) {
         stableStream = new MediaStream();
@@ -1644,7 +1642,10 @@ class ScreenShareService {
         }
       };
 
-      sourceStream.getTracks().forEach(track => pc.addTrack(track, sourceStream));
+      sourceStream.getTracks().forEach(track => {
+        markScreenContent(track);
+        pc.addTrack(track, sourceStream);
+      });
 
       // 设置远程描述
       await pc.setRemoteDescription({
@@ -1653,20 +1654,13 @@ class ScreenShareService {
       });
       await this.flushPendingIce(this.iceKey(offer.shareId, 'out', offer.playerId, offer.routeVersion), pc);
 
-      // 创建Answer
+      const efficientSender = await preferEfficientVideo(pc, offer.sdp, isOwner ? this.localQuality : undefined);
+      if (this.peerConnections.get(connectionKey) !== pc) return;
       const answer = await pc.createAnswer();
+      if (this.peerConnections.get(connectionKey) !== pc) return;
       await pc.setLocalDescription(answer);
-      for (const sender of pc.getSenders()) {
-        if (sender.track?.kind !== 'video') continue;
-        const params = sender.getParameters();
-        params.degradationPreference = 'balanced';
-        params.encodings = (params.encodings?.length ? params.encodings : [{}]).map(encoding => ({
-          ...encoding, ...screenSenderLimits(this.localQuality, isOwner), scaleResolutionDownBy: 1,
-        }));
-        await sender.setParameters(params).catch(error => {
-          console.warn('⚠️ [ScreenShareService] 设置发送参数失败', error);
-        });
-      }
+      await tuneVideoSenders(pc, screenSenderLimits(this.localQuality, isOwner), efficientSender);
+      if (this.peerConnections.get(connectionKey) !== pc) return;
       this.startOutboundHealthHeartbeat(
         offer.shareId,
         offer.playerId,

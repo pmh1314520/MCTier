@@ -140,20 +140,46 @@ const message = id => ({ id, player_id: 'remote', player_name: 'Phone', message_
 
 function setup() {
   let next = 1;
-  const timers = new Map(), streams = [], received = [];
+  const timers = new Map(), delays = new Map(), streams = [], received = [];
   const original = { window: globalThis.window, fetch: globalThis.fetch, clearTimeout: globalThis.clearTimeout };
-  globalThis.window = { setTimeout: fn => { const id = next++; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
+  globalThis.window = { setTimeout: (fn, delay) => { const id = next++; timers.set(id, fn); delays.set(id, delay); return id; }, clearTimeout: id => timers.delete(id),
     setInterval: fn => { const id = next++; timers.set(id, fn); return id; }, clearInterval: id => timers.delete(id) };
   globalThis.clearTimeout = globalThis.window.clearTimeout;
   globalThis.fetch = (_url, options) => new Promise((_resolve, reject) => {
     streams.push(options.signal);
+    globalThis.chatFixture.request = { url: _url, options };
     options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
   });
   globalThis.chatFixture = { invoke: async () => [] };
   chat.reset(); chat.initialize(['10.126.126.2'], 'self', '10.126.126.1'); chat.onMessage(m => received.push(m));
   chat.setChatToken('a'.repeat(64)); chat.startPolling();
-  return { timers, streams, received, close: async () => { chat.reset(); await flush(); Object.assign(globalThis, original); } };
+  return { timers, delays, streams, received, close: async () => { chat.reset(); await flush(); Object.assign(globalThis, original); } };
 }
+
+test('desktop SSE uses only the allowed token header and delivers public and private messages before history', async () => {
+  const f = setup();
+  try {
+    const { url, options } = globalThis.chatFixture.request;
+    assert.equal(url, 'http://10.126.126.1:14540/api/chat/stream');
+    assert.equal(options.cache, 'no-store');
+    // Script-supplied Cache-Control triggers a preflight for a header the LAN server disallows.
+    assert.deepEqual(Object.fromEntries(new Headers(options.headers)), {
+      accept: 'text/event-stream', 'x-mctier-chat-token': 'a'.repeat(64),
+    });
+    const room = message('room-text'), direct = { ...message('direct-text'), recipient_id: 'self' };
+    const payload = new TextEncoder().encode([room, direct, { ...direct, id: 'other', recipient_id: 'other' }]
+      .map(m => `data: ${JSON.stringify(m)}\r\n\r\n`).join(''));
+    globalThis.fetch = async () => new Response(new ReadableStream({ start(c) {
+      c.enqueue(payload.slice(0, 7)); c.enqueue(payload.slice(7)); c.close();
+    } }));
+    chat.setChatToken('b'.repeat(64));
+    await flush();
+    assert.deepEqual(f.received.map(m => m.id), ['room-text', 'direct-text']);
+    globalThis.chatFixture.invoke = async () => [room, direct];
+    await chat.reconcileHistory();
+    assert.equal(f.received.length, 2);
+  } finally { await f.close(); }
+});
 
 test('token rotation retains history recovery and delivers once even when SSE is silent', async () => {
   const f = setup();
@@ -215,5 +241,30 @@ test('full history across multiple peers does not replay more than 1000 older me
       await chat.reconcileHistory();
     }
     assert.equal(f.received.length, 1500);
+  } finally { await f.close(); }
+});
+
+test('desktop chat reconnects promptly, backs off, then delivers lobby and private bursts without polling', async () => {
+  const f = setup();
+  try {
+    const frames = Array.from({ length: 32 }, (_, i) => ({
+      ...message(`desktop-${i}`), player_name: 'Desktop', recipient_id: i % 2 ? 'self' : null,
+    }));
+    let attempts = 0;
+    globalThis.fetch = async () => {
+      if (++attempts < 3) throw new Error('temporarily offline');
+      // The reconnected stream can overlap the native history and live feed.
+      const payload = [...frames.slice(0, 4), ...frames].map(m => `data: ${JSON.stringify(m)}\n\n`).join('');
+      return new Response(payload);
+    };
+    chat.selfStreamAbortController.abort();
+    await flush();
+    for (const delay of [150, 300, 600]) {
+      assert.equal(f.delays.get(chat.selfReconnectTimer), delay);
+      f.timers.get(chat.selfReconnectTimer)();
+      await flush();
+    }
+    assert.deepEqual(f.received.map(m => m.id), frames.map(m => m.id));
+    assert.equal(f.delays.get(chat.selfReconnectTimer), 150);
   } finally { await f.close(); }
 });

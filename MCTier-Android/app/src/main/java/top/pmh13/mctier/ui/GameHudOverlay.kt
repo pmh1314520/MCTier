@@ -29,7 +29,7 @@ import android.widget.TextView
  * - 透明度、整体尺寸（等比缩放）可在设置中调整。
  */
 object GameHudOverlay {
-    data class HudRow(val name: String, val latencyMs: Long?, val speaking: Boolean, val self: Boolean)
+    data class HudRow(val name: String, val latencyMs: Long?, val speaking: Boolean, val self: Boolean, val estimated: Boolean)
 
     @Volatile var enabled = false
     @Volatile var opacity = 0.85f
@@ -244,10 +244,14 @@ object GameHudOverlay {
                     text = "—"; setTextColor(Color.parseColor("#9AA0A6"))
                 } else {
                     val lat = r.latencyMs
-                    text = if (lat == null) L("不可达", "unreachable") else "${lat}ms"
+                    text = when {
+                        lat == null -> L("暂无延迟", "No RTT")
+                        r.estimated -> "≈${lat}ms"
+                        else -> "${lat}ms"
+                    }
                     setTextColor(
                         when {
-                            lat == null -> Color.parseColor("#FF5A5A")
+                            lat == null || r.estimated -> Color.parseColor("#9AA0A6")
                             lat < 80 -> Color.parseColor("#7CCF00")
                             lat < 200 -> Color.parseColor("#FFCC00")
                             else -> Color.parseColor("#FF8A3D")

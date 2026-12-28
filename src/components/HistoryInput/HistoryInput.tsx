@@ -17,7 +17,11 @@ interface HistoryInputProps extends Omit<InputProps, 'onChange'> {
  * 带历史记录的输入框组件
  * 支持保存和显示输入历史
  */
-export const HistoryInput: React.FC<HistoryInputProps> = ({
+export const HistoryInput: React.FC<HistoryInputProps> = (props) => (
+  <HistoryField key={props.historyKey} {...props} />
+);
+
+const HistoryField: React.FC<HistoryInputProps> = ({
   value,
   onChange,
   historyKey,
@@ -26,35 +30,18 @@ export const HistoryInput: React.FC<HistoryInputProps> = ({
 }) => {
   useTranslation();
   const [showHistory, setShowHistory] = useState(false);
-  const [history, setHistory] = useState<string[]>([]);
-  const [filteredHistory, setFilteredHistory] = useState<string[]>([]);
+  const [history, setHistory] = useState<string[]>(() => {
+    try {
+      const parsed: unknown = JSON.parse(localStorage.getItem(`mctier_history_${historyKey}`) ?? '[]');
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
   const inputRef = useRef<InputRef>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-
-  // 从 localStorage 加载历史记录
-  useEffect(() => {
-    const savedHistory = localStorage.getItem(`mctier_history_${historyKey}`);
-    if (savedHistory) {
-      try {
-        const parsed = JSON.parse(savedHistory);
-        setHistory(Array.isArray(parsed) ? parsed : []);
-      } catch (e) {
-        console.error('加载历史记录失败:', e);
-      }
-    }
-  }, [historyKey]);
-
-  // 根据当前输入值过滤历史记录
-  useEffect(() => {
-    if (!value || value.trim() === '') {
-      setFilteredHistory(history);
-    } else {
-      const filtered = history.filter(item =>
-        item.toLowerCase().includes(value.toLowerCase())
-      );
-      setFilteredHistory(filtered);
-    }
-  }, [value, history]);
+  const needle = value?.trim().toLowerCase();
+  const filteredHistory = needle ? history.filter(item => item.toLowerCase().includes(needle)) : history;
 
   // 点击外部关闭历史记录
   useEffect(() => {
@@ -99,7 +86,9 @@ export const HistoryInput: React.FC<HistoryInputProps> = ({
       ].slice(0, maxHistory);
       
       setHistory(newHistory);
-      localStorage.setItem(`mctier_history_${historyKey}`, JSON.stringify(newHistory));
+      try {
+        localStorage.setItem(`mctier_history_${historyKey}`, JSON.stringify(newHistory));
+      } catch { /* Keep in-memory history when storage is unavailable. */ }
     }
 
     // 延迟关闭，以便点击历史记录项时能够触发
@@ -111,7 +100,7 @@ export const HistoryInput: React.FC<HistoryInputProps> = ({
   const handleClearHistory = (e: React.MouseEvent) => {
     e.stopPropagation();
     setHistory([]);
-    localStorage.removeItem(`mctier_history_${historyKey}`);
+    try { localStorage.removeItem(`mctier_history_${historyKey}`); } catch { /* In-memory only. */ }
     setShowHistory(false);
   };
 

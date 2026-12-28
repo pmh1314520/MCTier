@@ -6,7 +6,7 @@
   **A universal virtual-LAN networking tool**
 
   <p>
-    <img src="https://img.shields.io/badge/version-3.10.0-blue?style=flat-square" alt="Version">
+    <img src="https://img.shields.io/badge/version-3.11.0-blue?style=flat-square" alt="Version">
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-2ea44f?style=flat-square" alt="Windows 10/11">
     <img src="https://img.shields.io/badge/Android-supported-3ddc84?style=flat-square" alt="Android">
     <img src="https://img.shields.io/badge/license-Custom-orange?style=flat-square" alt="License">
@@ -44,6 +44,8 @@
 ## Overview
 
 MCTier is built on EasyTier and WebRTC to bring devices on different networks into a single virtual LAN. It is not a Minecraft-only tool, nor limited to gaming; whenever you need cross-network access to LAN services, ad-hoc collaboration, voice chat, folder sharing or screen sharing, you can spin up a lightweight lobby with MCTier.
+
+**[3.11.0 release notes (Chinese)](docs/CHANGELOG-3.11.0.md)**: Upgrades EasyTier to 2.7.2 and fixes stale addresses and lost no-TUN UDP proxy replies after reconnecting, as well as out-of-order private messages across devices. In diagnostics, `≈` marks a path estimate. Estimates do not count toward the average latency or score.
 
 Typical use cases include:
 
@@ -169,7 +171,7 @@ Screenshots are grouped by desktop and mobile and laid out compactly to avoid an
 
 ### Advanced & More
 
-- **EasyTier advanced network config**: Global and per-lobby advanced options (KCP/QUIC proxy, latency-first, P2P/hole-punching toggles), plus exit-node settings like SOCKS5 and port forwarding.
+- **EasyTier advanced network config**: Global and per-lobby advanced options (KCP/QUIC proxy, latency-first, P2P/hole-punching toggles), plus exit-node settings like SOCKS5 and port forwarding. UDP FEC and UPnP are off by default. FEC adds traffic; enable UPnP only on trusted networks.
 - **Physical-device binding**: EasyTier advanced settings can bind a selected physical network device and pass the correct binding argument when starting the network.
 - **Local statistics**: Purely local stats for play time, join/host counts, active hours and a most-played-with ranking — never uploaded to any server.
 - **Onboarding wizard**: On first launch, step through environment checks (permissions, firewall, security software) with one-click fixes.
@@ -253,13 +255,17 @@ docker compose -f docker-compose-http.yml logs -f
 .\scripts\build-easytier-npcap-free.ps1
 ```
 
-The first script downloads `easytier-windows-x86_64-v2.5.0.zip` from the official EasyTier release, verifies the SHA-256 of every file (aborting on any mismatch), then places them into `src-tauri/resources/binaries/`. Files that already exist and pass verification are skipped; pass `-Force` to re-fetch.
+The first script downloads `easytier-windows-x86_64-v2.7.2.zip` from the official EasyTier release, verifies the SHA-256 of every file (aborting on any mismatch), then places them into `src-tauri/resources/binaries/`. Files that already exist and pass verification are skipped; pass `-Force` to re-fetch.
 
-The second script exists for a specific reason: the official `easytier-core.exe` build **statically imports** Npcap's `packet.dll`, and Npcap is not open source software — it may not be redistributed with other software without written permission from the Nmap Project. This script clones EasyTier v2.5.0 (the same commit, so no version bump), applies [patches/pnet_datalink-0.35.0-no-npcap.patch](patches/pnet_datalink-0.35.0-no-npcap.patch) to drop that import, and then parses the resulting PE import table as a hard gate. It requires `cargo` (MSVC toolchain), `protoc` and `libclang`. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) section 8.
+The second script builds EasyTier v2.7.2 (`2d5d1c9e`) with the [UDP proxy reconnect patch](patches/easytier-2.7.2-udp-rejoin.patch) applied and `faketcp` disabled. It verifies both PE import tables and rejects binaries that depend on Npcap. Install Rust (MSVC), 7-Zip, `protoc` and `libclang` first. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) §8.
+
+Optional smoke test: `python scripts/test-easytier-reconnect.py src-tauri/resources/binaries`. Three local processes check direct and two-hop UDP replies before and after restarting the sender, over both TCP and UDP transports. No TUN or administrator privileges are required.
 
 ### Step 2: Build
+Use stable Rust and Node.js 22. Keep the root `vendor/` directory with its licenses. The [Sherpa builder](vendor/sherpa-onnx-sys/README.md) requires `curl` and a bzip2-capable `tar`. To build offline, point `SHERPA_ONNX_ARCHIVE_DIR` at the official archives. SHA-256 verification applies to local archives as well.
+
 ```bash
-npm install
+npm ci
 npm run tauri dev
 # Build the Windows NSIS installer (recommended with the pinned Node runtime)
 npm run tauri build -- --bundles nsis --ci
@@ -336,16 +342,15 @@ Source: https://github.com/EasyTier/EasyTier
 
 | Component | Platform | Version | Commit | License | Modified |
 | --- | --- | --- | --- | --- | --- |
-| EasyTier | Windows (separate process) | v2.5.0 | `88a45d11...` | LGPL-3.0 | No |
-| EasyTier | Android (`.so` shared libs) | based on v2.6.0 | `79b562cd...` | LGPL-3.0 | Yes (see patch) |
+| EasyTier | Windows (separate process) | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | Yes, UDP proxy reconnect patch |
+| EasyTier | Android (`.so` shared libs) | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | Yes, UDP proxy reconnect patch |
 
 Related files:
 
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — versions, commits, modification status, how to obtain source, binary SHA-256
 - [LICENSE-LGPL-3.0.txt](LICENSE-LGPL-3.0.txt) — full LGPL-3.0 text
 - [LICENSE-GPL-3.0.txt](LICENSE-GPL-3.0.txt) — full GPL-3.0 text (incorporated by reference into LGPL-3.0)
-- [patches/easytier-2.6.0-mctier-android.patch](patches/easytier-2.6.0-mctier-android.patch) — EasyTier modifications for Android
-- [patches/pnet_datalink-0.35.0-no-npcap.patch](patches/pnet_datalink-0.35.0-no-npcap.patch) — removes the static Npcap `Packet.dll` link dependency on Windows
+- [scripts/build-easytier-npcap-free.ps1](scripts/build-easytier-npcap-free.ps1) — build the Windows core and CLI without Npcap
 - [docs/android/rebuild-with-modified-easytier.md](docs/android/rebuild-with-modified-easytier.md) — rebuild the Android app with your own modified EasyTier
 - [licenses/](licenses/) — full third-party license texts (LGPL-3.0, GPL-3.0, GPL-2.0, Apache-2.0, MIT, BSD-3-Clause, Wintun)
 

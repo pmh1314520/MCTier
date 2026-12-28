@@ -29,12 +29,12 @@ class GameHudService {
   private load(): void {
     try {
       const o = localStorage.getItem(LS_OPACITY);
-      if (o != null) {
+      if (o !== null) {
         const v = parseFloat(o);
         if (!Number.isNaN(v)) this.opacity = clampOpacity(v);
       }
       const s = localStorage.getItem(LS_SCALE);
-      if (s != null) {
+      if (s !== null) {
         const v = parseFloat(s);
         if (!Number.isNaN(v)) this.scale = clampScale(v);
       }

@@ -5,7 +5,7 @@
  * 仅房主可见与操作。
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Modal, InputNumber, Switch, Input, Button, Typography, Space, App as AntdApp } from 'antd';
 import { useAppStore } from '../../stores';
 import { webrtcClient } from '../../services';
@@ -21,7 +21,12 @@ interface HostPanelProps {
   onClose: () => void;
 }
 
-export const HostPanel: React.FC<HostPanelProps> = ({ visible, onClose }) => {
+export const HostPanel: React.FC<HostPanelProps> = props => {
+  const lobbyId = useAppStore(s => s.lobby?.id);
+  return props.visible ? <OpenHostPanel key={lobbyId} {...props} /> : null;
+};
+
+const OpenHostPanel: React.FC<HostPanelProps> = ({ visible, onClose }) => {
   useTranslation();
   const { message } = AntdApp.useApp();
   const maxPlayers = useAppStore((s) => s.maxPlayers);
@@ -33,18 +38,9 @@ export const HostPanel: React.FC<HostPanelProps> = ({ visible, onClose }) => {
 
   const [maxValue, setMaxValue] = useState<number>(maxPlayers ?? 0);
   const [pub, setPub] = useState<boolean>(isPublicLobby);
-  const [desc, setDesc] = useState<string>('');
-  const [announceDraft, setAnnounceDraft] = useState<string>('');
   const descStorageKey = lobby?.name ? `mctier_lobby_description_${lobby.name}` : '';
-
-  useEffect(() => {
-    if (visible) {
-      setMaxValue(maxPlayers ?? 0);
-      setPub(isPublicLobby);
-      setDesc(descStorageKey ? (localStorage.getItem(descStorageKey) || '') : '');
-      setAnnounceDraft(announcement);
-    }
-  }, [visible, maxPlayers, isPublicLobby, announcement, descStorageKey]);
+  const [desc, setDesc] = useState(() => descStorageKey ? localStorage.getItem(descStorageKey) ?? '' : '');
+  const [announceDraft, setAnnounceDraft] = useState(announcement);
 
   // 当前在线人数（含自己）= 其他玩家 + 1
   const currentCount = players.length + 1;

@@ -202,18 +202,19 @@ pub(crate) fn extract_zip_archive(
         let entry = archive
             .by_index(i)
             .map_err(|e| format!("读取ZIP条目失败: {}", e))?;
+        let name = entry.name().map_err(|e| format!("读取ZIP条目名称失败 (#{i}): {e}"))?;
         if entry.is_symlink() {
-            return Err(format!("拒绝ZIP中的符号链接条目: {}", entry.name()));
+            return Err(format!("拒绝ZIP中的符号链接条目: {}", name));
         }
 
-        let (relative_path, key) = safe_zip_entry_path(entry.name())?;
+        let (relative_path, key) = safe_zip_entry_path(&name)?;
         if !seen.insert(key.clone()) {
-            return Err(format!("拒绝ZIP中的重复条目: {}", entry.name()));
+            return Err(format!("拒绝ZIP中的重复条目: {}", name));
         }
 
         let entry_size = entry.size();
         if entry_size > MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES {
-            return Err(format!("ZIP单条目解压大小超过限制: {}", entry.name()));
+            return Err(format!("ZIP单条目解压大小超过限制: {}", name));
         }
         total_uncompressed = total_uncompressed
             .checked_add(entry_size)
@@ -261,7 +262,7 @@ pub(crate) fn extract_zip_archive(
 
             let file_name = relative_path
                 .file_name()
-                .ok_or_else(|| format!("ZIP条目缺少文件名: {}", entry.name()))?;
+                .ok_or_else(|| format!("ZIP条目缺少文件名: {}", relative_path.display()))?;
             let parent_path = relative_path
                 .parent()
                 .unwrap_or_else(|| std::path::Path::new(""));
@@ -293,7 +294,7 @@ pub(crate) fn extract_zip_archive(
             if copied != entry_size {
                 return Err(format!(
                     "ZIP条目实际解压大小与声明不匹配: {} ({} != {})",
-                    entry.name(),
+                    relative_path.display(),
                     copied,
                     entry_size
                 ));
@@ -443,6 +444,17 @@ mod zip_extraction_tests {
         }
 
         writer.finish().expect("finish test zip");
+    }
+
+    #[test]
+    fn extracts_utf8_names_and_empty_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("聊天附件.zip");
+        let out = temp.path().join("解压");
+        create_zip(&path, &[("联机/地图 📦.txt", "测试".as_bytes()), ("联机/空文件", b"")]);
+        assert_eq!(extract_zip_archive(&path, &out, None).unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(out.join("联机/地图 📦.txt")).unwrap(), "测试");
+        assert_eq!(std::fs::metadata(out.join("联机/空文件")).unwrap().len(), 0);
     }
 
     #[test]

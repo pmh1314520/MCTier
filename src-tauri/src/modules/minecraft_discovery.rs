@@ -279,7 +279,7 @@ async fn measure_one(ip: &str) -> Option<u64> {
     let address = virtual_host(ip)?;
     let start = std::time::Instant::now();
     let connect = TcpStream::connect((address, 14540u16));
-    match tokio::time::timeout(Duration::from_millis(800), connect).await {
+    match tokio::time::timeout(Duration::from_millis(1500), connect).await {
         Ok(Ok(_stream)) => Some(start.elapsed().as_millis() as u64),
         // 连接被拒绝也说明主机可达（端口可能未开），仍记录 RTT
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
@@ -290,7 +290,7 @@ async fn measure_one(ip: &str) -> Option<u64> {
 }
 
 /// 批量测量到大厅内各玩家虚拟 IP 的延迟与丢包率，用于连接质量面板。
-/// 每个 IP 探测 4 次：取可达样本的平均 RTT 作为延迟，未达比例作为丢包率。
+/// 每个 IP 探测 2 次：取可达样本的平均 RTT 作为延迟，未达比例作为丢包率。
 #[tauri::command]
 pub async fn measure_peers_latency(peer_ips: Vec<String>) -> Vec<PeerLatency> {
     let mut tasks = Vec::new();

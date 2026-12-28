@@ -8,7 +8,7 @@
     Git 版本库。clone 仓库后需先准备好它们，否则 `cargo build` 会因找不到文件而失败。
 
     本脚本负责其中可直接再分发的 2 个驱动类文件，以及供本地调试的 easytier-web*：
-      1. 从 EasyTier 官方 Release 下载 easytier-windows-x86_64-v2.5.0.zip；
+      1. 从 EasyTier 官方 Release 下载 easytier-windows-x86_64-v2.7.2.zip；
       2. 从中提取 wintun.dll / WinDivert64.sys / easytier-web*.exe；
       3. 对每个文件校验 SHA-256，不匹配即报错退出；
       4. 复制到 src-tauri/resources/binaries/。
@@ -83,16 +83,16 @@ function Assert-SafeTargetFile([string]$Name) {
     }
 }
 
-# EasyTier 官方 Windows 发布包（tag v2.5.0 / commit 88a45d115670631dfe6a05ba192387d615ddb95b）
-$EasyTierVersion = 'v2.5.0'
+# EasyTier 官方 Windows 发布包（tag v2.7.2 / commit 2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c）
+$EasyTierVersion = 'v2.7.2'
 $EasyTierUrl = "https://github.com/EasyTier/EasyTier/releases/download/$EasyTierVersion/easytier-windows-x86_64-$EasyTierVersion.zip"
 
 # 期望的 SHA-256（大写）。任何不匹配都会中止，避免被篡改的依赖流入构建。
 # 官方发布包中本脚本负责的条目。刻意不含 easytier-core/cli：那两个由
 # build-easytier-npcap-free.ps1 自行重建，官方构建带有 Npcap 静态导入。
 $Expected = [ordered]@{
-    'easytier-web.exe'       = '4AFF79986A665F2919D32AE5BD928733A8C0555A474578D1E90AB96CE38F11EC'
-    'easytier-web-embed.exe' = '3CE38602FD67499646CC8996D8B7A8A03E409C5F4B72623B09C97B97B75F850E'
+    'easytier-web.exe'       = 'FD85A26ED55F678DEBFDB2A4AE2D4ACABFA0E7A361991E69D2D719D197FEA5C1'
+    'easytier-web-embed.exe' = '22D7A3066A390FA88BF61FFBA9274B2359E11D9534F6B6E12E6FE77031834319'
     'wintun.dll'             = 'E5DA8447DC2C320EDC0FC52FA01885C103DE8C118481F683643CACC3220DAFCE'
     'WinDivert64.sys'        = '8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2'
 }
@@ -336,6 +336,7 @@ try {
     Save-HttpDownload ([System.Uri]::new($EasyTierUrl)) $zipPath $MaximumArchiveBytes
     Write-Host ("  下载完成: {0:N0} 字节" -f (Get-Item -LiteralPath $zipPath).Length)
 
+    if ((Get-Sha256 $zipPath) -ne 'DB80FA6721DF18CD2A11DF9A9EE5061FC39D6CE2FFCA005F213EB2B5D9C8BC95') { throw 'EasyTier 压缩包 SHA-256 不符。' }
     Test-ZipArchive $zipPath
     $copied = Copy-VerifiedZipEntries $zipPath $stagingDir
 

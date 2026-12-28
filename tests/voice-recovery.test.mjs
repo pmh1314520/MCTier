@@ -458,3 +458,40 @@ test('simultaneous repair keeps the higher-ID offerer and cancels the lower-ID p
   assert.equal(f.client.voiceRecoveryTickets.has(remote), false);
   assert.equal(f.client.peerConnections.has(remote), false);
 });
+
+
+test('a new registration updates the known peer without a fake leave/join, including a same-IP reconnect', async (t) => {
+  const { client, install } = fixture(t);
+  install();
+  const joins = [], updates = [], leaves = [];
+  client.onPlayerJoined((...args) => joins.push(args), (id, profile) => updates.push([id, profile]));
+  client.onPlayerLeft(id => leaves.push(id));
+  const peer = { playerId: remote, playerName: 'Phone', virtualIp: '10.126.126.7', sessionGeneration: 7 };
+  await client.handleWebSocketMessage({ type: 'players-list', players: [peer] });
+  await client.handleWebSocketMessage({ type: 'player-joined', ...peer, virtualIp: '10.126.126.51', sessionGeneration: 8 });
+  await client.handleWebSocketMessage({ type: 'players-list', players: [{ ...peer, virtualIp: '10.126.126.51', sessionGeneration: 9 }] });
+  assert.deepEqual(updates.map(([id, p]) => [id, p.virtualIp, p.sessionGeneration]), [
+    [remote, '10.126.126.7', '7'], [remote, '10.126.126.51', '8'], [remote, '10.126.126.51', '9'],
+  ]);
+  assert.deepEqual([joins, leaves], [[], []]);
+});
+
+test('a pending join keeps the latest roster address, generation and identity domain only', async (t) => {
+  const { client } = fixture(t);
+  client.knownPlayers.clear();
+  client.localPlayerId = '0'.repeat(64);
+  const peer = { playerId: remote, playerName: 'Phone', virtualIp: '10.126.126.7', sessionGeneration: 7,
+    virtualDomain: `${remote.slice(0, 32)}.mct.net`, useDomain: true };
+  await client.handleWebSocketMessage({ type: 'players-list', players: [peer] });
+  const next = { ...peer, virtualIp: '10.126.126.9', sessionGeneration: 8 };
+  await client.handleWebSocketMessage({ type: 'player-joined', ...next });
+  await client.handleWebSocketMessage({ type: 'players-list', players: [next] });
+  const joined = [];
+  client.onPlayerJoined((...args) => joined.push(args));
+  assert.deepEqual(joined, [[remote, 'Phone', next.virtualIp, peer.virtualDomain, true, '8']]);
+  await client.handleWebSocketMessage({ type: 'player-joined', ...next, useDomain: false });
+  assert.deepEqual(globalThis.voiceTestDiagnostics.filter(([name]) => name.endsWith('_player_domain')), [
+    ['add_player_domain', { playerId: remote, ip: peer.virtualIp }], ['remove_player_domain', { playerId: remote }],
+    ['add_player_domain', { playerId: remote, ip: next.virtualIp }], ['remove_player_domain', { playerId: remote }],
+  ]);
+});

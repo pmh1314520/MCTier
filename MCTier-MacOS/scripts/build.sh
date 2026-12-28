@@ -51,10 +51,8 @@ esac
 
 BINARY_DIR="${ROOT}/src-tauri/resources/binaries/macos/${TARGET}"
 if (( UI_ONLY == 0 )); then
-  if [[ ! -x "${BINARY_DIR}/easytier-core" || ! -x "${BINARY_DIR}/easytier-cli" ]]; then
-    printf 'EasyTier macOS 二进制缺失，开始从固定源码构建。\n'
-    bash "${SCRIPT_DIR}/build-easytier.sh"
-  fi
+  # Reuse verified binaries, rebuilding stale versions as well as missing files.
+  bash "${SCRIPT_DIR}/build-easytier.sh"
   for binary in easytier-core easytier-cli; do
     path="${BINARY_DIR}/${binary}"
     [[ -f "${path}" ]] || fail "缺少 ${path}。请先运行 scripts/build-easytier.sh，或使用 --ui-only 构建不含组网资源的 UI 包。"
@@ -79,7 +77,7 @@ export MCTIER_MACOS_EASYTIER_ARCH="${TARGET}"
 npm ci
 npm run build
 npm test
-(cd src-tauri && cargo test --lib)
+(cd src-tauri && cargo test --locked --lib)
 
 if (( NO_BUNDLE )); then
   if (( DEBUG )); then

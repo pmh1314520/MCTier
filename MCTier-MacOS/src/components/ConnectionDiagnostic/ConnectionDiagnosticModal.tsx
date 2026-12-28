@@ -1,100 +1,52 @@
-/**
- * 一键连接诊断面板
- * 聚合每位成员的连接类型(P2P直连/中继)、延迟、丢包，给出整体评分与优化建议。
- * 数据来源：get_peer_connection_types(EasyTier 自身统计) + measure_peers_latency(兜底 RTT)。
- */
-
-import React, { useCallback, useEffect, useState } from 'react';
+import React from 'react';
 import { Modal, Button, Tag, Spin, Empty, Progress } from 'antd';
-import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
 import { useAppStore } from '../../stores/appStore';
+import type { PeerQuality } from '../../services/lobby/peerQuality';
 
 interface ConnectionDiagnosticModalProps {
   visible: boolean;
   onClose: () => void;
+  samples: Record<string, PeerQuality>;
+  connectionTypes: Record<string, string>;
+  loading: boolean;
+  onRefresh: () => void;
 }
 
-interface PeerConn {
-  ip: string;
-  connType: 'p2p' | 'relay';
-  latencyMs?: number | null;
-  lossRate?: number;
-}
-
-interface Row {
-  name: string;
-  ip: string;
-  connType: 'p2p' | 'relay' | 'unknown';
-  latency: number | null;
-  loss: number;
-}
-
+// Use the same completed round as the lobby and HUD. Opening this dialog is
+// not another failed probe and must not change a player's reachability.
 export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps> = ({
-  visible,
-  onClose,
+  visible, onClose, samples, connectionTypes, loading, onRefresh,
 }) => {
   useTranslation();
-  const { players, currentPlayerId } = useAppStore();
-  const [loading, setLoading] = useState(false);
-  const [rows, setRows] = useState<Row[]>([]);
-
-  const run = useCallback(async () => {
-    if (loading) return;
-    setLoading(true);
-    try {
-      const others = players.filter((p) => p.id !== currentPlayerId && p.virtualIp);
-      const ips = others.map((p) => p.virtualIp as string);
-      if (ips.length === 0) {
-        setRows([]);
-        return;
-      }
-
-      const [conns, lats] = await Promise.all([
-        invoke<PeerConn[]>('get_peer_connection_types').catch(() => [] as PeerConn[]),
-        invoke<{ ip: string; latencyMs: number | null; lossRate: number }[]>(
-          'measure_peers_latency',
-          { peerIps: ips }
-        ).catch(() => []),
-      ]);
-      const connMap = new Map(conns.map((c) => [c.ip, c]));
-      const latMap = new Map(lats.map((l) => [l.ip, l]));
-
-      const result: Row[] = others.map((p) => {
-        const c = connMap.get(p.virtualIp as string);
-        const l = latMap.get(p.virtualIp as string);
-        // 延迟优先用 EasyTier 自身统计，否则用兜底探测
-        const latency = c?.latencyMs ?? l?.latencyMs ?? null;
-        const loss = c?.lossRate ?? l?.lossRate ?? 0;
-        return {
-          name: p.name,
-          ip: p.virtualIp as string,
-          connType: c ? c.connType : 'unknown',
-          latency,
-          loss,
-        };
-      });
-      setRows(result);
-    } finally {
-      setLoading(false);
-    }
-  }, [loading, players, currentPlayerId]);
-
-  useEffect(() => {
-    if (visible) void run();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
+  const players = useAppStore(state => state.players);
+  const currentPlayerId = useAppStore(state => state.currentPlayerId);
+  if (!visible) return null;
+  const rows = players.flatMap(({ id, name, virtualIp: ip }) => {
+    if (id === currentPlayerId || !ip) return [];
+    const sample = samples[ip];
+    return [{
+      name, ip, connType: connectionTypes[ip] ?? 'unknown',
+      latency: sample?.latencyMs ?? null,
+      estimated: sample?.estimated === true,
+      // Failed TCP checks do not measure packet loss on an established route.
+      loss: sample?.status === 'online' ? sample.lossRate : 0,
+      measured: sample?.status === 'online' || sample?.status === 'unreachable',
+    }];
+  });
 
   // 整体评分与建议
-  const reachable = rows.filter((r) => typeof r.latency === 'number');
+  const reachable = rows.filter((r) => !r.estimated && typeof r.latency === 'number');
   const relayCount = rows.filter((r) => r.connType === 'relay').length;
-  const offlineCount = rows.length - reachable.length;
+  const offlineCount = rows.filter(r => r.measured && r.latency === null).length;
+  const noSample = rows.filter(r => !r.measured).length;
   const avgLatency =
     reachable.length > 0
       ? Math.round(reachable.reduce((s, r) => s + (r.latency || 0), 0) / reachable.length)
       : null;
-  const maxLoss = rows.reduce((m, r) => Math.max(m, r.loss), 0);
+  const hasMeasurements = reachable.length + offlineCount > 0;
+  const maxLoss = reachable.reduce((m, r) => Math.max(m, r.loss), 0);
 
   // 探测不可达会降低连接诊断分数，但不代表信令大厅成员已离开。
   // 评分（0~100）：基础100，中继/高延迟/丢包/探测不可达扣分
@@ -103,7 +55,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
     if (avgLatency > 200) score -= 30;
     else if (avgLatency > 100) score -= 15;
   }
-  score -= relayCount * 12;
+  score -= reachable.filter(r => r.connType === 'relay').length * 12;
   score -= offlineCount * 20;
   score -= Math.min(30, maxLoss);
   score = Math.max(0, Math.min(100, score));
@@ -112,11 +64,14 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
   if (rows.length === 0) {
     // no-op
   } else {
+    if (rows.some(r => r.estimated)) {
+      suggestions.push(tl('≈ 为中继路径估算值，不计入平均延迟或评分。', '≈ marks a relay estimate, excluded from the average and score.'));
+    }
     if (relayCount > 0)
       suggestions.push(
         tl(
-          `${relayCount} 位成员走中继(非直连)，延迟更高。可在高级设置尝试开启「KCP 代理 / QUIC 代理」，或关闭「禁用 P2P / 禁用 UDP 打洞」以促成直连。`,
-          `${relayCount} member(s) are relayed (not P2P). Try enabling KCP/QUIC proxy or disabling "Disable P2P / Disable UDP hole punching" in advanced settings to get direct connections.`
+          `${relayCount} 位成员通过中继连接。若希望直连，可在高级设置中检查是否禁用了 P2P 或 UDP 打洞。`,
+          `${relayCount} member(s) use a relay. For direct connections, check whether P2P or UDP hole punching is disabled in Advanced Settings.`
         )
       );
     if (avgLatency !== null && avgLatency > 150)
@@ -136,10 +91,11 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
     if (offlineCount > 0)
       suggestions.push(
         tl(
-          `${offlineCount} 位成员的虚拟 IP 聊天端口探测暂时不可达；这不代表对方已离开大厅，也不能单独据此判断语音状态。`,
-          `${offlineCount} member(s)' virtual-IP chat-port probes are currently unreachable. This does not mean they left the lobby or determine voice status.`
+          `${offlineCount} 位成员的虚拟 IP 聊天端口探测暂时超时；这不代表对方已离开大厅，也不能单独据此判断语音状态。`,
+          `${offlineCount} member(s)' virtual-IP chat-port probes timed out. This does not mean they left the lobby or determine voice status.`
         )
       );
+    if (noSample) suggestions.push(tl('部分成员暂无测量数据，请稍后重新诊断。', 'Some measurements are unavailable. Try again later.'));
     if (suggestions.length === 0)
       suggestions.push(
         tl('连接质量良好，无需调整。', 'Connection quality is good. No action needed.')
@@ -155,7 +111,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
       title={tl('连接诊断', 'Connection Diagnostics')}
       width={560}
       footer={[
-        <Button key="rescan" onClick={() => void run()} loading={loading}>
+        <Button key="rescan" onClick={onRefresh} loading={loading} disabled={!rows.length}>
           {tl('重新诊断', 'Re-run')}
         </Button>,
         <Button key="close" type="primary" onClick={onClose}>
@@ -174,26 +130,26 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
           <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16 }}>
             <Progress
               type="dashboard"
-              percent={score}
+              percent={hasMeasurements ? score : 0}
               size={90}
               strokeColor={scoreColor}
-              format={(p) => <span style={{ color: scoreColor, fontWeight: 700 }}>{p}</span>}
+              format={(p) => <span style={{ color: scoreColor, fontWeight: 700 }}>{hasMeasurements ? p : '—'}</span>}
             />
             <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.8)', lineHeight: 1.9 }}>
               <div>
                 {tl('成员', 'Members')}：{rows.length}
                 {'\u3000'}
-                {tl('直连', 'P2P')}：{rows.length - relayCount - offlineCount}
+                {tl('直连', 'P2P')}：{rows.filter(r => r.connType === 'p2p').length}
                 {'\u3000'}
                 {tl('中继', 'Relay')}：{relayCount}
               </div>
               <div>
                 {tl('平均延迟', 'Avg latency')}：{avgLatency !== null ? `${avgLatency}ms` : '—'}
                 {'\u3000'}
-                {tl('最高丢包', 'Max loss')}：{maxLoss}%
+                {tl('最高丢包', 'Max loss')}：{reachable.length ? `${maxLoss}%` : '—'}
               </div>
               <div>
-                {tl('探测不可达', 'Unreachable')}：{offlineCount}
+                {tl('探测超时', 'Probe timeout')}：{offlineCount}
               </div>
             </div>
           </div>
@@ -229,7 +185,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
                 {r.connType === 'unknown' && <Tag>{tl('未知', 'Unknown')}</Tag>}
                 <Tag
                   color={
-                    r.latency === null
+                    !r.measured || r.estimated ? 'default' : r.latency === null
                       ? 'red'
                       : r.latency < 80
                         ? 'green'
@@ -238,7 +194,7 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
                           : 'orange'
                   }
                 >
-                  {r.latency === null ? tl('不可达', 'Unreachable') : `${r.latency}ms`}
+                  {!r.measured ? tl('检测中', 'Checking') : r.latency === null ? tl('探测超时', 'Probe timeout') : `${r.estimated ? '≈' : ''}${r.latency}ms`}
                 </Tag>
                 {r.loss > 0 && (
                   <Tag color="volcano">
@@ -251,8 +207,8 @@ export const ConnectionDiagnosticModal: React.FC<ConnectionDiagnosticModalProps>
 
           <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginBottom: 12 }}>
             {tl(
-              '大厅成员状态来自信令成员列表；此处延迟使用虚拟 IP 上的聊天 TCP 端口探测。探测失败不等于离开大厅，也不直接决定语音连接状态。',
-              'Lobby presence comes from the signaling member list. Latency here is measured by probing the chat TCP port over the virtual IP. A failed probe does not mean the member left and does not directly determine voice status.'
+              '直连优先使用 EasyTier 延迟，中继优先使用聊天端口的 TCP 实测延迟。连续三轮都无法确认可达才显示超时，不代表成员已离开大厅。',
+              'Direct links prefer EasyTier RTT; relayed links prefer measured chat-port TCP RTT. Three failed rounds indicate a timeout, not that a member has left.'
             )}
           </div>
           <div

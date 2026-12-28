@@ -464,6 +464,7 @@ pub fn run(
     source: &Source,
     resolution: u32,
     frame_rate: u32,
+    use_deltas: bool,
     stop: &AtomicBool,
     requests: Receiver<FrameReply>,
     ready: tokio::sync::oneshot::Sender<Result<(), String>>,
@@ -495,6 +496,7 @@ pub fn run(
     if ready.send(Ok(())).is_err() {
         return Ok(());
     }
+    let mut delta = use_deltas.then(super::screen_delta::FrameDelta::default);
     let mut first = Some(first);
     let interval = Duration::from_secs_f64(1.0 / frame_rate as f64);
     let mut last = Instant::now() - interval;
@@ -515,9 +517,13 @@ pub fn run(
                 } else {
                     capture.frame(resolution, stop)
                 };
+                let result = match &mut delta {
+                    Some(delta) => result.map(|bytes| delta.pack(bytes)),
+                    None => result, // Recording retains its existing frame cadence.
+                };
                 let failed = result.is_err();
-                let _ = reply.send(result);
-                if failed {
+                // Never advance the reference past a cancelled frame request.
+                if reply.send(result).is_err() || failed {
                     break;
                 }
             }

@@ -15,7 +15,7 @@ import type {
   ChatMessage,
 } from '../types';
 import { applyMessageRecall } from '../services/chat/recallPolicy';
-import { compareChatMessages } from '../services/chat/messageOrder';
+import { appendChatMessage } from '../services/chat/messageOrder';
 import { recordUnread, readConversation, type ChatUnread } from '../services/chat/unread';
 import { loadPeerPreferences, savePeerPreferences, updatePeerPreference, type PeerPreference, type PeerPreferences } from '../services/chat/peerPreferences';
 import { showFeedback } from '../services/ui/feedback';
@@ -695,7 +695,7 @@ export const useAppStore = create<AppStore>()(
       addChatMessage: (message: ChatMessage) => {
         set(
           (state) => state.chatMessages.some(item => item.id === message.id) ? state : ({
-            chatMessages: [...state.chatMessages, message].sort(compareChatMessages),
+            chatMessages: appendChatMessage(state.chatMessages, message),
             unreadChatMessages: recordUnread(state.unreadChatMessages, message, state.currentPlayerId, state.activeChatConversation),
           }),
           false,

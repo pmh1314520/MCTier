@@ -170,6 +170,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preflight_allows_chat_stream_token_for_desktop_origins() {
+        for origin in ALLOWED_ORIGINS {
+            let response = Router::new()
+                .route("/api/chat/stream", get(|| async { "ok" }))
+                .layer(lan_cors_layer())
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/chat/stream")
+                        .method("OPTIONS")
+                        .header("origin", *origin)
+                        .header("access-control-request-method", "GET")
+                        .header("access-control-request-headers", "x-mctier-chat-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+            assert_eq!(response.headers()["access-control-allow-origin"], *origin);
+            assert!(response.headers()["access-control-allow-headers"]
+                .to_str()
+                .unwrap()
+                .split(',')
+                .any(|h| h.trim().eq_ignore_ascii_case("x-mctier-chat-token")));
+        }
+    }
+
+    #[tokio::test]
     async fn actual_response_exposes_download_headers() {
         let res = app()
             .oneshot(

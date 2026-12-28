@@ -3,7 +3,7 @@
     构建 MCTier Android 端所需的 EasyTier FFI / JNI 动态库。
 
 .DESCRIPTION
-    默认使用仓库同级目录下已有的 EasyTier 源码；也可通过 -Repo / -Rev 让脚本自动
+    默认在独立目录构建固定版本及 UDP 重连补丁（需要 Node.js）；可仅指定 -EasyTierRoot 原样使用本地源码，或通过 -Repo / -Rev 自动
     clone 并 checkout 到指定完整 commit，使构建可复现（见 issue #17 第 11 条）。
 
     构建时会：
@@ -26,10 +26,10 @@
 
 .EXAMPLE
     .\build-easytier-jni.ps1
-    .\build-easytier-jni.ps1 -Repo https://github.com/EasyTier/EasyTier.git -Rev 79b562cdc9f1dc3f52195a47a02cf83542c225ab
+    .\build-easytier-jni.ps1 -Repo https://github.com/EasyTier/EasyTier.git -Rev 2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c
 #>
 param(
-    [string]$EasyTierRoot = (Join-Path (Resolve-Path "$PSScriptRoot\..\..\..").Path "EasyTier-main"),
+    [string]$EasyTierRoot = (Join-Path (Resolve-Path "$PSScriptRoot\..\..\..").Path "EasyTier-v2.7.2"),
     [string[]]$Abis = @("arm64-v8a"),
     [string]$Repo,
     [string]$Rev,
@@ -37,6 +37,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $PSBoundParameters.ContainsKey('EasyTierRoot') -and -not $Repo -and -not $Rev) {
+    $Repo = 'https://github.com/EasyTier/EasyTier.git'
+    $Rev = '2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c'
+}
 
 $OfficialEasyTierHost = "github.com"
 $OfficialEasyTierPath = "/EasyTier/EasyTier.git"
@@ -114,6 +119,38 @@ if ($Repo -and $Rev -and -not (Test-ImmutableRevision $Rev) -and -not $AllowUntr
 }
 if ($AllowUntrustedSource -and ($Repo -or $Rev)) {
     Write-Warning "已启用 -AllowUntrustedSource：源码仓库或 ref 可能不是可复现的官方固定版本。"
+}
+
+# 官方基线：只在新的临时副本中应用补丁，不写入用户给出的源码树。
+# 仅传 -EasyTierRoot（无 -Repo/-Rev）时则原样编译开发者自己的源码。
+if ($Repo -and (Test-OfficialEasyTierRepo $Repo) -and $Rev -eq '2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c') {
+    $prepare = Join-Path $PSScriptRoot '..\..\scripts\prepare-easytier.mjs'
+    $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path.TrimEnd('\', '/')
+    $work = Join-Path $tempRoot ('mctier-jni-' + [Guid]::NewGuid().ToString('N'))
+    $src = Join-Path $work 'source'
+    $sourceArgs = @()
+    if ($PSBoundParameters.ContainsKey('EasyTierRoot') -and (Test-Path -LiteralPath $EasyTierRoot)) {
+        $origin = & git -C $EasyTierRoot config --get remote.origin.url 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $origin -or -not (Test-OfficialEasyTierRepo $origin) -or
+            $origin.TrimEnd('/') -ine $Repo.TrimEnd('/')) {
+            throw 'EasyTierRoot 的 origin 与官方 -Repo 不一致，拒绝构建。'
+        }
+        Assert-CleanGitWorkTree $EasyTierRoot
+        $sourceArgs = @((Resolve-Path -LiteralPath $EasyTierRoot).Path)
+    }
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+        node $prepare prepare $src @sourceArgs
+        if ($LASTEXITCODE -ne 0) { throw 'EasyTier source or patch verification failed.' }
+        & $PSCommandPath -EasyTierRoot $src -Abis $Abis
+    } finally {
+        $item = Get-Item -LiteralPath $work -Force -ErrorAction SilentlyContinue
+        if ($item -and $item.Parent.FullName -eq $tempRoot -and $item.Name -match '^mctier-jni-[0-9a-f]{32}$' -and
+            (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0)) {
+            Remove-Item -LiteralPath $item.FullName -Recurse -Force
+        }
+    }
+    return
 }
 
 # 若指定了 -Repo，则确保源码存在并锁定到 -Rev，使构建可复现。
@@ -289,24 +326,31 @@ foreach ($abi in $Abis) {
     Set-Item -Path "Env:BINDGEN_EXTRA_CLANG_ARGS_$rustTarget" -Value $bindgenArgs
     Set-Item -Path ("Env:BINDGEN_EXTRA_CLANG_ARGS_" + $rustTarget.Replace("-", "_")) -Value $bindgenArgs
 
-    rustup target add $rustTarget
+    Push-Location $EasyTierRoot
+    try {
+        rustup target add $rustTarget
+        if ($LASTEXITCODE -ne 0) { throw "Failed to install Rust target $rustTarget" }
+    } finally { Pop-Location }
 
     Write-Host "Building EasyTier FFI for $abi..."
     Push-Location (Join-Path $EasyTierRoot "easytier-contrib\easytier-ffi")
-    cargo build --target $rustTarget --release --locked
-    if ($LASTEXITCODE -ne 0) { throw "Failed to build easytier-ffi for $abi" }
-    Pop-Location
+    try {
+        cargo build --target $rustTarget --release --locked
+        if ($LASTEXITCODE -ne 0) { throw "Failed to build easytier-ffi for $abi" }
+    } finally { Pop-Location }
 
     Write-Host "Building EasyTier Android JNI for $abi..."
     Push-Location (Join-Path $EasyTierRoot "easytier-contrib\easytier-android-jni")
-    cargo build --target $rustTarget --release --locked
-    if ($LASTEXITCODE -ne 0) { throw "Failed to build easytier-android-jni for $abi" }
-    Pop-Location
+    try {
+        cargo build --target $rustTarget --release --locked
+        if ($LASTEXITCODE -ne 0) { throw "Failed to build easytier-android-jni for $abi" }
+    } finally { Pop-Location }
 
     $abiOut = Join-Path $jniLibs $abi
     New-Item -ItemType Directory -Force -Path $abiOut | Out-Null
-    Copy-Item -Force (Join-Path $EasyTierRoot "target\$rustTarget\release\libeasytier_ffi.so") $abiOut
-    Copy-Item -Force (Join-Path $EasyTierRoot "target\$rustTarget\release\libeasytier_android_jni.so") $abiOut
+    $buildRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $EasyTierRoot 'target' }
+    Copy-Item -Force (Join-Path $buildRoot "$rustTarget\release\libeasytier_ffi.so") $abiOut
+    Copy-Item -Force (Join-Path $buildRoot "$rustTarget\release\libeasytier_android_jni.so") $abiOut
 }
 
 Write-Host "EasyTier JNI libraries copied to $jniLibs"

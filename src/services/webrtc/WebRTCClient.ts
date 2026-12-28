@@ -51,6 +51,11 @@ import {
   validateOutboundSignalingMessage,
 } from './signalingTrustBoundary';
 import signalingProtocol from '../../../shared/signaling-protocol.json';
+import type { Player } from '../../types';
+
+type PeerProfile = Pick<Player, 'name' | 'virtualIp' | 'virtualDomain' | 'useDomain' | 'sessionGeneration'>;
+type PlayerJoined = (id: string, name: string, ip?: string, domain?: string, useDomain?: boolean, generation?: string) => void;
+type PlayerUpdated = (id: string, profile: PeerProfile) => void;
 
 export interface SignalingMessage {
   type:
@@ -174,9 +179,8 @@ export class WebRTCClient {
   private initialization: { signal: AbortSignal; promise: Promise<void> } | null = null;
   private registrationFailure: Error | null = null;
   private peerSessionGenerations: Map<string, string> = new Map();
-  // 记录每个玩家的虚拟域名（playerId -> virtualDomain），
-  // 因为信令服务器的 player-left 只携带 playerId，离开时需据此清理 hosts 映射
-  private playerDomains: Map<string, string> = new Map();
+  // 本机 hosts 中按身份派生的域名当前指向的地址。
+  private mappedPlayerIps = new Map<string, string>();
   private readonly transientLeaveConfirmMs: number = 3000; // 减少到3秒，加快响应速度
 
   // ICE 服务器配置
@@ -211,13 +215,8 @@ export class WebRTCClient {
   private chatPeers: Map<string, ChatPeerPayload> = new Map();
 
   // 事件回调
-  private onPlayerJoinedCallback?: (
-    playerId: string,
-    playerName: string,
-    virtualIp?: string,
-    virtualDomain?: string,
-    useDomain?: boolean
-  ) => void;
+  private onPlayerJoinedCallback?: PlayerJoined;
+  private onPlayerUpdatedCallback?: PlayerUpdated;
   private onPlayerLeftCallback?: (playerId: string) => void;
   private onStatusUpdateCallback?: (playerId: string, micEnabled: boolean) => void;
   private onRemoteStreamCallback?: (playerId: string, stream: MediaStream) => void;
@@ -246,15 +245,7 @@ export class WebRTCClient {
   private onLobbyOptionsChangedCallback?: (maxPlayers: number | null, isPublic: boolean) => void;
   private onKickedCallback?: (reason: string) => void;
   // WebSocket 可能在 initialize() 返回前就推送首批玩家列表；先缓存，待 UI 注册回调后补发。
-  private pendingPlayerJoined: Map<
-    string,
-    {
-      playerName: string;
-      virtualIp?: string;
-      virtualDomain?: string;
-      useDomain?: boolean;
-    }
-  > = new Map();
+  private pendingPlayerJoined = new Map<string, PeerProfile>();
 
   /**
    * 初始化 WebRTC 客户端
@@ -381,7 +372,8 @@ export class WebRTCClient {
       // 【优化】只在首次初始化时清空已知玩家列表
       // 信令服务器重连时不应该清空，避免重复建立连接
       this.knownPlayers.clear();
-      this.playerDomains.clear();
+      this.mappedPlayerIps.clear();
+      this.pendingPlayerJoined.clear();
       this.clearAllPendingPlayerLeaves();
 
       // 获取虚拟IP
@@ -971,8 +963,7 @@ export class WebRTCClient {
       console.error('播放玩家离开音效失败:', error);
     }
 
-    const leftDomain = virtualDomain || this.playerDomains.get(playerId);
-    if (leftDomain) {
+    if (virtualDomain || this.mappedPlayerIps.has(playerId)) {
       try {
         await invoke('remove_player_domain', { playerId });
       } catch (error) {
@@ -980,7 +971,7 @@ export class WebRTCClient {
       }
     }
 
-    this.playerDomains.delete(playerId);
+    this.mappedPlayerIps.delete(playerId);
     this.peerSessionGenerations.delete(playerId);
     fileShareService.handlePlayerLeft(playerId);
     this.knownPlayers.delete(playerId);
@@ -1131,6 +1122,8 @@ export class WebRTCClient {
       this.localPlayerId,
       this.virtualIp
     );
+    // Start/rotate the self stream only after configure_p2p_chat installed this
+    // token and bound the listener. An earlier fetch could fail and wait 2s.
     p2pChatService.setChatToken(this.chatToken || undefined);
   }
 
@@ -1194,7 +1187,6 @@ export class WebRTCClient {
 
     this.chatToken = token;
     this.chatTokenEpoch = numericEpoch;
-    p2pChatService.setChatToken(token);
     return 'accepted';
   }
 
@@ -1249,7 +1241,7 @@ export class WebRTCClient {
           // 收到 pong 响应（上方已重置超时，这里仅用于明确分支）
           break;
 
-        case 'register-success':
+        case 'register-success': {
           // 注册成功
           if (
             !sourceSocket ||
@@ -1307,7 +1299,6 @@ export class WebRTCClient {
           this.peerSessionGenerations.clear();
           this.authoritativePlayers.clear();
           this.authoritativeSnapshotVersion = 0;
-          p2pChatService.setChatToken(message.chatToken);
           // Every member must install the authenticated HTTP session as soon as
           // register-success arrives. Waiting for players-list made the first
           // chat/file request race the roster event and produced HTTP 401.
@@ -1345,6 +1336,7 @@ export class WebRTCClient {
             });
           }
           break;
+        }
 
         case 'chat-token-rotated':
           {
@@ -1391,7 +1383,7 @@ export class WebRTCClient {
           }
           break;
 
-        case 'host-changed':
+        case 'host-changed': {
           // 房主变更
           const changedHostId = message.hostId;
           if (!isSafeIdentifier(changedHostId) || !this.isKnownPlayer(changedHostId)) break;
@@ -1407,8 +1399,9 @@ export class WebRTCClient {
           console.log('👑 房主变更');
           this.onHostChangedCallback?.(changedHostId);
           break;
+        }
 
-        case 'player-mute-changed':
+        case 'player-mute-changed': {
           // 禁言状态变化
           const mutedPlayerId = message.playerId;
           if (!this.isKnownPlayer(mutedPlayerId) || typeof message.muted !== 'boolean')
@@ -1416,12 +1409,13 @@ export class WebRTCClient {
           console.log('🔇 禁言状态变化');
           this.applyHostMute(mutedPlayerId, message.muted);
           break;
+        }
 
-        case 'lobby-options-changed':
+        case 'lobby-options-changed': {
           // 大厅选项变化
           if (typeof message.isPublic !== 'boolean') break;
           const changedMaxPlayers =
-            message.maxPlayers == null
+            message.maxPlayers === null || message.maxPlayers === undefined
               ? null
               : typeof message.maxPlayers === 'number' && Number.isSafeInteger(message.maxPlayers)
                 ? Math.max(1, Math.min(100_000, message.maxPlayers))
@@ -1429,8 +1423,9 @@ export class WebRTCClient {
           console.log('⚙️ 大厅选项变化');
           this.onLobbyOptionsChangedCallback?.(changedMaxPlayers, message.isPublic);
           break;
+        }
 
-        case 'kicked':
+        case 'kicked': {
           // 被房主踢出
           const kickReason = sanitizeUntrustedText(message.reason, MAX_ANNOUNCEMENT_LENGTH).trim();
           console.warn('👢 被房主移出大厅');
@@ -1450,8 +1445,9 @@ export class WebRTCClient {
           }
           this.onKickedCallback?.(kickReason || '你已被房主移出大厅');
           break;
+        }
 
-        case 'players-list':
+        case 'players-list': {
           // 收到当前在线玩家列表
           if (!Array.isArray(message.players)) {
             console.warn('⚠️ 收到无效的玩家列表，忽略');
@@ -1554,33 +1550,10 @@ export class WebRTCClient {
             this.peerSessionGenerations.set(player.playerId, player.sessionGeneration);
             this.knownPlayers.add(player.playerId);
 
-            // 如果启用了域名访问且有虚拟域名，添加到hosts文件
-            if (player.useDomain && player.virtualDomain && player.virtualIp) {
-              // 记录域名，供该玩家离开时清理 hosts（player-left 只带 playerId）
-              this.playerDomains.set(player.playerId, player.virtualDomain);
-              try {
-                console.log(`📝 添加玩家域名映射: ${player.virtualDomain} -> ${player.virtualIp}`);
-                await invoke('add_player_domain', {
-                  playerId: player.playerId,
-                  ip: player.virtualIp,
-                });
-                console.log(`✅ 玩家域名映射已添加: ${player.virtualDomain}`);
-              } catch (error) {
-                console.error(`❌ 添加玩家域名映射失败:`, error);
-                // 不中断流程，继续处理玩家列表
-              }
-            }
-
-            // 触发回调，添加玩家到前端列表（避免重连时重复触发）
-            if (!isKnownPlayer) {
-              this.notifyPlayerJoined(
-                player.playerId,
-                player.playerName,
-                player.virtualIp,
-                player.virtualDomain,
-                player.useDomain
-              );
-            }
+            await this.publishPlayerProfile(player.playerId, isKnownPlayer, {
+              name: player.playerName, virtualIp: player.virtualIp, virtualDomain: player.virtualDomain,
+              useDomain: player.useDomain, sessionGeneration: player.sessionGeneration,
+            });
 
             // 已知玩家仍在权威列表中时，只修复他的连接，不能触发“玩家离开”回调。
             // EasyTier 路由重算期间 connectionState 可能短暂变为 disconnected/failed，
@@ -1670,8 +1643,9 @@ export class WebRTCClient {
 
           // HTTP模式：不需要广播共享列表，客户端直接通过HTTP API查询
           break;
+        }
 
-        case 'player-joined':
+        case 'player-joined': {
           // 有新玩家加入
           const joinedPlayerId = message.playerId;
           const joinedPlayerName =
@@ -1722,13 +1696,18 @@ export class WebRTCClient {
           }
 
           const alreadyKnown = this.knownPlayers.has(joinedPlayerId);
+          const previousGeneration = this.peerSessionGenerations.get(joinedPlayerId);
+          this.peerSessionGenerations.set(joinedPlayerId, joinedSessionGeneration);
+          this.knownPlayers.add(joinedPlayerId);
+          await this.publishPlayerProfile(joinedPlayerId, alreadyKnown, {
+            name: joinedPlayerName, virtualIp: joinedVirtualIp, virtualDomain: joinedVirtualDomain,
+            useDomain: joinedUseDomain, sessionGeneration: joinedSessionGeneration,
+          });
           if (alreadyKnown) {
-            const previousGeneration = this.peerSessionGenerations.get(joinedPlayerId);
             if (previousGeneration && previousGeneration !== joinedSessionGeneration) {
               this.clearPeerReconnectState(joinedPlayerId);
               this.removePeerConnection(joinedPlayerId);
             }
-            this.peerSessionGenerations.set(joinedPlayerId, joinedSessionGeneration);
             const existingPeer = this.peerConnections.get(joinedPlayerId);
             if (!this.isPeerConnectedOrFresh(existingPeer)) {
               console.log(`♻️ ${joinedPlayerId} 重新注册且语音连接异常，调度自动修复`);
@@ -1741,9 +1720,6 @@ export class WebRTCClient {
             break;
           }
 
-          this.peerSessionGenerations.set(joinedPlayerId, joinedSessionGeneration);
-          this.knownPlayers.add(joinedPlayerId);
-
           // 播放玩家加入音效（短时断线恢复不播放）
           if (!isRecoveredPlayer) {
             try {
@@ -1753,32 +1729,6 @@ export class WebRTCClient {
               console.error('播放玩家加入音效失败:', error);
             }
           }
-
-          // 如果启用了域名访问且有虚拟域名，添加到hosts文件
-          if (joinedUseDomain && joinedVirtualDomain && joinedVirtualIp) {
-            // 记录域名，供该玩家离开时清理 hosts（player-left 只带 playerId）
-            this.playerDomains.set(joinedPlayerId, joinedVirtualDomain);
-            try {
-              console.log(`📝 添加玩家域名映射: ${joinedVirtualDomain} -> ${joinedVirtualIp}`);
-              await invoke('add_player_domain', {
-                playerId: joinedPlayerId,
-                ip: joinedVirtualIp,
-              });
-              console.log(`✅ 玩家域名映射已添加: ${joinedVirtualDomain}`);
-            } catch (error) {
-              console.error(`❌ 添加玩家域名映射失败:`, error);
-              // 不中断流程，继续处理玩家加入
-            }
-          }
-
-          // 触发回调
-          this.notifyPlayerJoined(
-            joinedPlayerId,
-            joinedPlayerName,
-            joinedVirtualIp,
-            joinedVirtualDomain,
-            joinedUseDomain
-          );
 
           // HTTP模式：不需要向新玩家发送共享列表，客户端直接通过HTTP API查询
           // 只有当本地玩家ID字典序大于对方时才主动发起连接
@@ -1804,8 +1754,9 @@ export class WebRTCClient {
             this.schedulePeerReconnect(joinedPlayerId, 'initial-offer-timeout', 30000);
           }
           break;
+        }
 
-        case 'player-left':
+        case 'player-left': {
           // 有玩家离开（增加短时断线缓冲，避免误报提示音）
           const leftPlayerId = message.playerId;
           if (leftPlayerId) {
@@ -1833,6 +1784,7 @@ export class WebRTCClient {
             break;
           }
           break;
+        }
 
         case 'offer':
           // 收到 offer
@@ -1852,7 +1804,7 @@ export class WebRTCClient {
           await this.handleWebSocketIceCandidate(message);
           break;
 
-        case 'voice-reconnect':
+        case 'voice-reconnect': {
           // 对方点击了「语音重连」：这里只负责拆掉与他的旧连接（不移除玩家本身），
           // 随后由对方作为发起方送来全新的 Offer 完成重建。
           // 必须双端同时拆掉旧连接，否则一端沿用旧 PeerConnection 会因指纹/ufrag
@@ -1872,8 +1824,9 @@ export class WebRTCClient {
             this.schedulePeerReconnect(reconnectPlayerId, 'remote-recovery-timeout', 30000);
           }
           break;
+        }
 
-        case 'status-update':
+        case 'status-update': {
           // 收到状态更新
           const statusPlayerId = message.clientId;
           if (!this.isKnownPlayer(statusPlayerId, false) || typeof message.micEnabled !== 'boolean')
@@ -1881,8 +1834,9 @@ export class WebRTCClient {
           console.log('📢 收到状态更新');
           this.onStatusUpdateCallback?.(statusPlayerId, message.micEnabled);
           break;
+        }
 
-        case 'chat-message':
+        case 'chat-message': {
           // 收到聊天消息
           const chatPlayerId = message.playerId;
           const chatPlayerName = sanitizeUntrustedText(message.playerName, 64).trim();
@@ -1901,6 +1855,7 @@ export class WebRTCClient {
             this.onChatMessageCallback(chatPlayerId, chatPlayerName, chatContent, chatTimestamp);
           }
           break;
+        }
 
         case 'file-share-list':
           // 收到文件共享列表更新
@@ -4366,63 +4321,48 @@ export class WebRTCClient {
   /**
    * 设置事件回调
    */
-  onPlayerJoined(
-    callback: (
-      playerId: string,
-      playerName: string,
-      virtualIp?: string,
-      virtualDomain?: string,
-      useDomain?: boolean
-    ) => void
-  ): void {
+  onPlayerJoined(callback: PlayerJoined, onUpdate?: PlayerUpdated): void {
     this.onPlayerJoinedCallback = callback;
-    for (const [playerId, player] of this.pendingPlayerJoined) {
-      callback(
-        playerId,
-        player.playerName,
-        player.virtualIp,
-        player.virtualDomain,
-        player.useDomain
-      );
+    this.onPlayerUpdatedCallback = onUpdate;
+    for (const [id, p] of this.pendingPlayerJoined) {
+      callback(id, p.name, p.virtualIp, p.virtualDomain, p.useDomain, p.sessionGeneration);
     }
     this.pendingPlayerJoined.clear();
   }
 
-  private notifyPlayerJoined(
-    playerId: string,
-    playerName: string,
-    virtualIp?: string,
-    virtualDomain?: string,
-    useDomain?: boolean
-  ): void {
-    if (
-      !isSafeIdentifier(playerId) ||
-      playerId === this.localPlayerId ||
-      !this.knownPlayers.has(playerId)
-    )
-      return;
-    const safePlayerName =
-      sanitizeUntrustedText(playerName, MAX_PLAYER_NAME_LENGTH).trim() ||
-      tl('未知玩家', 'Unknown player');
-    const safeVirtualIp = isSafeVirtualIp(virtualIp) ? virtualIp.trim() : undefined;
-    const safeVirtualDomain = isSafeVirtualDomain(virtualDomain) ? virtualDomain.trim() : undefined;
-    const safeUseDomain = useDomain === true && !!safeVirtualIp && !!safeVirtualDomain;
-    if (this.onPlayerJoinedCallback) {
-      this.onPlayerJoinedCallback(
-        playerId,
-        safePlayerName,
-        safeVirtualIp,
-        safeVirtualDomain,
-        safeUseDomain
-      );
-      return;
+  // Re-registering can change an address even during the leave grace period.
+  // Refresh the known player in place: never synthesize a leave/join pair.
+  private async publishPlayerProfile(playerId: string, known: boolean, profile: PeerProfile): Promise<void> {
+    if (!isSafeIdentifier(playerId) || playerId === this.localPlayerId || !this.knownPlayers.has(playerId)) return;
+    const name = sanitizeUntrustedText(profile.name, MAX_PLAYER_NAME_LENGTH).trim() || tl('未知玩家', 'Unknown player');
+    const virtualIp = isSafeVirtualIp(profile.virtualIp) ? profile.virtualIp.trim() : undefined;
+    const virtualDomain = isSafeVirtualDomain(profile.virtualDomain) ? profile.virtualDomain.trim() : undefined;
+    const useDomain = profile.useDomain === true && !!virtualIp && !!virtualDomain;
+    const next = { name, virtualIp, virtualDomain, useDomain, sessionGeneration: profile.sessionGeneration };
+    if (!this.onPlayerJoinedCallback) {
+      this.pendingPlayerJoined.set(playerId, next);
+    } else if (known) {
+      this.onPlayerUpdatedCallback?.(playerId, next);
+    } else {
+      this.onPlayerJoinedCallback(playerId, name, virtualIp, virtualDomain, useDomain, profile.sessionGeneration);
     }
-    this.pendingPlayerJoined.set(playerId, {
-      playerName: safePlayerName,
-      virtualIp: safeVirtualIp,
-      virtualDomain: safeVirtualDomain,
-      useDomain: safeUseDomain,
-    });
+
+    // add_player_domain appends rather than replaces. Retire the old mapping first.
+    const previous = this.mappedPlayerIps.get(playerId);
+    const desired = useDomain ? virtualIp : undefined;
+    if (previous === desired) return;
+    try {
+      if (previous) {
+        await invoke('remove_player_domain', { playerId });
+        this.mappedPlayerIps.delete(playerId);
+      }
+      if (desired && this.peerSessionGenerations.get(playerId) === profile.sessionGeneration) {
+        await invoke('add_player_domain', { playerId, ip: desired });
+        this.mappedPlayerIps.set(playerId, desired);
+      }
+    } catch (error) {
+      console.error('同步玩家域名映射失败:', error);
+    }
   }
 
   onPlayerLeft(callback: (playerId: string) => void): void {
@@ -4757,7 +4697,8 @@ export class WebRTCClient {
       this.peerSessionGenerations.clear();
       this.queuedWebSocketFrames = 0;
       this.queuedWebSocketBytes = 0;
-      this.playerDomains.clear();
+      this.mappedPlayerIps.clear();
+      this.pendingPlayerJoined.clear();
       this.clearAllPendingPlayerLeaves();
 
       // 复位麦克风期望/实际状态，避免残留状态影响下次进入大厅

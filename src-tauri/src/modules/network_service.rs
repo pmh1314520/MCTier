@@ -2,6 +2,7 @@ use crate::modules::error::AppError;
 use crate::modules::resource_manager::ResourceManager;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+#[cfg(any(not(windows), debug_assertions))]
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -238,8 +239,8 @@ impl NetworkService {
         }
 
         // ========== 性能优化 ==========
+        cmd.arg("--multi-thread").arg(config.multi_thread.to_string());
         if config.multi_thread {
-            cmd.arg("--multi-thread").arg("true");
             if let Some(count) = config.multi_thread_count {
                 if count >= 2 {
                     cmd.arg("--multi-thread-count").arg(count.to_string());
@@ -261,6 +262,12 @@ impl NetworkService {
         }
 
         // ========== 协议优化 ==========
+        if config.enable_udp_fec {
+            cmd.arg("--enable-udp-fec");
+        }
+        if !config.allow_upnp {
+            cmd.arg("--disable-upnp");
+        }
         if config.enable_kcp_proxy {
             cmd.arg("--enable-kcp-proxy");
             log::info!("  ✅ 启用 KCP 代理");
@@ -281,10 +288,7 @@ impl NetworkService {
             log::info!("  ✅ 禁用 QUIC 输入");
         }
 
-        if let Some(port) = config.quic_listen_port {
-            cmd.arg("--quic-listen-port").arg(port.to_string());
-            log::info!("  ✅ QUIC 监听端口: {}", port);
-        }
+        // EasyTier 2.7 rejects the legacy --quic-listen-port flag.
 
         // ========== 加密和安全 ==========
         // All application traffic (including media and private messages) uses
@@ -292,10 +296,9 @@ impl NetworkService {
         cmd.arg("--encryption-algorithm").arg("aes-256-gcm");
 
         // ========== 网络设备 ==========
-        if config.bind_device {
-            cmd.arg("--bind-device").arg("true");
-            log::info!("  ✅ 绑定到物理设备");
-        }
+        // EasyTier defaults to true. Omitting false breaks loopback and some
+        // multi-interface routes even when the UI explicitly disables binding.
+        cmd.arg("--bind-device").arg(config.bind_device.to_string());
 
         if let Some(ref dev_name) = config.dev_name {
             if !dev_name.is_empty() {
@@ -796,9 +799,10 @@ impl NetworkService {
             .arg("--rpc-portal")
             .arg(format!("127.0.0.1:{}", rpc_port)) // 显式绑定回环地址：避免裸端口被绑到 0.0.0.0 而撞上 Windows(Hyper-V/Docker) 保留端口段导致 os error 10013
             .arg("--listeners")
-            .arg(listener)
-            .arg("--default-protocol")
-            .arg(default_protocol);
+            .arg(listener);
+        if final_config.default_protocol.as_deref().is_none_or(str::is_empty) {
+            cmd.arg("--default-protocol").arg(default_protocol);
+        }
 
         // 应用高级配置
         Self::apply_advanced_config(&mut cmd, &final_config);
@@ -909,14 +913,12 @@ impl NetworkService {
 
             log::info!("EasyTier 进程已启动（开发模式），等待获取虚拟 IP...");
 
-            let virtual_ip_clone = Arc::clone(&self.virtual_ip);
             let status_clone = Arc::clone(&self.status);
             let is_running_stdout = Arc::clone(&self.is_running);
             let stderr_buf_stdout = Arc::clone(&self.last_stderr);
             tokio::spawn(async move {
                 Self::monitor_stdout(
                     stdout,
-                    virtual_ip_clone,
                     status_clone,
                     is_running_stdout,
                     stderr_buf_stdout,
@@ -979,14 +981,12 @@ impl NetworkService {
 
             log::info!("EasyTier 进程已启动，等待获取虚拟 IP...");
 
-            let virtual_ip_clone = Arc::clone(&self.virtual_ip);
             let status_clone = Arc::clone(&self.status);
             let is_running_stdout = Arc::clone(&self.is_running);
             let stderr_buf_stdout = Arc::clone(&self.last_stderr);
             tokio::spawn(async move {
                 Self::monitor_stdout(
                     stdout,
-                    virtual_ip_clone,
                     status_clone,
                     is_running_stdout,
                     stderr_buf_stdout,
@@ -1025,6 +1025,7 @@ impl NetworkService {
         let timeout_duration = Duration::from_secs(60);
         let start_time = std::time::Instant::now();
         let mut last_log_time = std::time::Instant::now();
+        let mut next_query = std::time::Instant::now();
 
         loop {
             // 检查是否超时
@@ -1060,17 +1061,30 @@ impl NetworkService {
                 return Err(AppError::NetworkError(err_msg));
             }
 
-            // 检查是否已从输出中获取到虚拟 IP
-            let ip = self.virtual_ip.lock().await.clone();
-            if let Some(ip_addr) = ip {
-                log::info!("✅ 从输出中成功获取虚拟 IP: {}", ip_addr);
-                *self.status.lock().await = ConnectionStatus::Connected(ip_addr.clone());
-                return Ok(ip_addr);
+            // 2.7 no longer reliably logs the local IP. A log line can also
+            // contain another peer's address. Query only the instance we started.
+            if next_query.elapsed() >= Duration::from_millis(500) {
+                if let Ok(path) = ResourceManager::get_easytier_cli_path(app_handle) {
+                    if let Ok(rows) = Self::query_peer_table(&path, rpc_port, Some(&instance_name)).await {
+                        if let Some(ip) = Self::local_address(&rows) {
+                            // Publish the address and state together, without suspending
+                            // under a lock or reviving a stopped/failed connection.
+                            if let (Ok(mut status), Ok(mut address), Ok(running)) = (
+                                self.status.try_lock(),
+                                self.virtual_ip.try_lock(),
+                                self.is_running.try_lock(),
+                            ) {
+                                if *running && matches!(*status, ConnectionStatus::Connecting) {
+                                    *address = Some(ip.clone());
+                                    *status = ConnectionStatus::Connected(ip.clone());
+                                    return Ok(ip);
+                                }
+                            }
+                        }
+                    }
+                }
+                next_query = std::time::Instant::now();
             }
-
-            // 【已废弃】不再使用 CLI 工具查询虚拟IP
-            // easytier-cli已移除，完全依赖从标准输出解析虚拟IP
-            // 如果超时仍未获取到IP，将在下面的超时检查中返回错误
 
             // 检查进程是否崩溃
             let is_running = *self.is_running.lock().await;
@@ -1090,6 +1104,40 @@ impl NetworkService {
             // 等待一小段时间后重试
             sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    pub(crate) async fn query_peer_table(
+        cli: &std::path::Path,
+        port: u16,
+        instance: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let mut cmd = Command::new(cli);
+        cmd.kill_on_drop(true);
+        if let Some(name) = instance {
+            cmd.args(["-n", name]);
+        }
+        cmd.args(["-p", &format!("127.0.0.1:{port}"), "-o", "json", "peer"]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let output = tokio::time::timeout(Duration::from_secs(3), cmd.output())
+            .await
+            .map_err(|_| "easytier-cli 查询超时".to_owned())?
+            .map_err(|e| format!("运行 easytier-cli 失败: {e}"))?;
+        if !output.status.success() {
+            return Err("EasyTier RPC 暂不可用".to_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("EasyTier 返回格式异常: {e}"))
+    }
+
+    fn local_address(rows: &serde_json::Value) -> Option<String> {
+        rows.as_array()?.iter().find_map(|row| {
+            if !row.get("cost")?.as_str()?.eq_ignore_ascii_case("local") {
+                return None;
+            }
+            let address = row.get("ipv4")?.as_str()?.parse::<std::net::Ipv4Addr>().ok()?;
+            (address.is_private() && (1..=254).contains(&address.octets()[3]))
+                .then(|| address.to_string())
+        })
     }
 
     /// 检测端口是否可用
@@ -1382,7 +1430,6 @@ impl NetworkService {
                     Self::handle_helper_output(
                         &line,
                         false,
-                        &virtual_ip,
                         &status,
                         &is_running,
                         &last_stderr,
@@ -1393,7 +1440,6 @@ impl NetworkService {
                     Self::handle_helper_output(
                         &line,
                         true,
-                        &virtual_ip,
                         &status,
                         &is_running,
                         &last_stderr,
@@ -1433,7 +1479,6 @@ impl NetworkService {
     async fn handle_helper_output(
         line: &str,
         is_stderr: bool,
-        virtual_ip: &Arc<Mutex<Option<String>>>,
         status: &Arc<Mutex<ConnectionStatus>>,
         is_running: &Arc<Mutex<bool>>,
         last_stderr: &Arc<Mutex<std::collections::VecDeque<String>>>,
@@ -1476,25 +1521,16 @@ impl NetworkService {
                 ConnectionStatus::Error("EasyTier WebSocket 节点握手失败".to_string());
             return;
         }
-        if let Some(ip) = Self::extract_ip_from_line(&safe_line) {
-            if let Ok(address) = ip.parse::<std::net::Ipv4Addr>() {
-                let octets = address.octets();
-                if octets[..3] == [10, 126, 126] && octets[3] >= 1 && octets[3] <= 254 {
-                    *virtual_ip.lock().await = Some(address.to_string());
-                    *status.lock().await = ConnectionStatus::Connected(address.to_string());
-                }
-            }
-        }
+
     }
 
-    /// 监控标准输出，解析虚拟 IP
+    /// 监控标准输出，收集进程错误
     ///
-    /// 注意：easytier-core 2.5.0 将运行日志（包括 `tun device error`、
+    /// 注意：easytier-core 可能将运行日志（包括 `tun device error`、
     /// `Failed to create adapter` 等致命错误）输出到 stdout 而非 stderr，
     /// 因此这里必须同时承担错误检测与最近日志缓存的职责。
     async fn monitor_stdout(
         stdout: tokio::process::ChildStdout,
-        virtual_ip: Arc<Mutex<Option<String>>>,
         status: Arc<Mutex<ConnectionStatus>>,
         is_running: Arc<Mutex<bool>>,
         last_stderr: Arc<Mutex<std::collections::VecDeque<String>>>,
@@ -1571,51 +1607,6 @@ impl NetworkService {
 
             if line.contains("connect to peer error") {
                 log::warn!("检测到 peer 连接错误: {}", line);
-            }
-
-            // 解析虚拟 IP
-            // 查找 DHCP 分配的 IP 或明确标记为虚拟IP的行
-            let line_lower = line.to_lowercase();
-
-            // 检查是否包含虚拟IP相关的关键词
-            let _is_virtual_ip_line = line_lower.contains("virtual ip")
-                || line_lower.contains("assigned ip")
-                || line_lower.contains("dhcp")
-                || line_lower.contains("got ip")
-                || line_lower.contains("ipv4 address")
-                || line_lower.contains("ip addr")
-                || line_lower.contains("my ipv4")
-                || (line_lower.contains("ipv4") && line_lower.contains("="));
-
-            // 排除包含 local_addr 的传输端点行。静态模式的 `ipv4 =
-            // "10.126.126.1/24"` 是 EasyTier 唯一会输出的本机地址来源，
-            // 不能再把它当成普通配置噪声丢弃，否则启动会错误等待 60 秒超时。
-            let is_excluded = line.contains("local_addr")
-                || line.contains("local:")
-                || line.contains("listeners")
-                || line.contains("rpc_portal =");
-
-            if !is_excluded {
-                if let Some(ip) = Self::extract_ip_from_line(&line) {
-                    // 排除网络地址（最后一位是0）和广播地址（最后一位是255）
-                    let parts: Vec<&str> = ip.split('.').collect();
-                    if parts.len() == 4 {
-                        if let Ok(last_octet) = parts[3].parse::<u8>() {
-                            // 只接受 1-254 的主机地址
-                            if last_octet >= 1 && last_octet <= 254 {
-                                log::info!("✅ 从输出中提取到有效的虚拟 IP: {}", ip);
-                                *virtual_ip.lock().await = Some(ip.clone());
-                                *status.lock().await = ConnectionStatus::Connected(ip);
-                            } else {
-                                log::debug!(
-                                    "跳过无效的主机地址: {} (最后一位: {})",
-                                    ip,
-                                    last_octet
-                                );
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -2154,6 +2145,34 @@ mod tests {
     }
 
     #[test]
+    fn local_address_ignores_remote_addresses_and_dhcp_placeholders() {
+        let mut rows = serde_json::json!([
+            {"cost":"p2p", "ipv4":"10.126.126.1"},
+            {"cost":"Local", "ipv4":"0.0.0.0"}
+        ]);
+        assert!(NetworkService::local_address(&rows).is_none());
+        rows[1]["ipv4"] = serde_json::json!("10.126.126.2");
+        assert_eq!(NetworkService::local_address(&rows).as_deref(), Some("10.126.126.2"));
+    }
+
+    #[test]
+    fn explicit_defaults_do_not_inherit_other_kernel_settings() {
+        let mut command = Command::new("easytier-core");
+        let config = crate::modules::config_manager::EasyTierAdvancedConfig {
+            bind_device: false,
+            multi_thread: false,
+            ..Default::default()
+        };
+        NetworkService::apply_advanced_config(&mut command, &config);
+        let args: Vec<_> = command.as_std().get_args().map(|a| a.to_str().unwrap()).collect();
+        for flag in ["--bind-device", "--multi-thread"] {
+            assert!(args.windows(2).any(|pair| pair == [flag, "false"]));
+        }
+        assert!(args.contains(&"--disable-upnp"));
+        assert!(!args.contains(&"--enable-udp-fec"));
+    }
+
+    #[test]
     fn test_bind_device_argument_includes_required_boolean_value() {
         let mut config = crate::modules::config_manager::EasyTierAdvancedConfig::default();
         config.bind_device = true;
@@ -2191,6 +2210,8 @@ mod tests {
         for enabled in [false, true] {
             let config = crate::modules::config_manager::EasyTierAdvancedConfig {
                 private_mode: enabled,
+                enable_udp_fec: enabled,
+                allow_upnp: enabled,
                 ..Default::default()
             };
             let mut command = Command::new("easytier-core");
@@ -2209,7 +2230,7 @@ mod tests {
     #[test]
     fn test_private_mode_arguments_accepted_by_bundled_easytier() {
         let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../binaries/easytier-core.exe");
+            .join("resources/binaries/easytier-core.exe");
         let config_file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(config_file.path(), "[flags]\nprivate_mode = false\n").unwrap();
         for enabled in [false, true] {

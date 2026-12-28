@@ -1,0 +1,84 @@
+EasyTier v2.7.2, 2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c
+Modified by MCTier contributors on 2026-12-27, LGPL-3.0.
+Keep UDP proxy return paths separate when a peer restarts with the same addresses and ports.
+
+diff --git a/easytier-core/src/gateway/proxy/udp_proxy_engine.rs b/easytier-core/src/gateway/proxy/udp_proxy_engine.rs
+index 6873ecd9c8b34b6ce27acd376e986b2f8508a48b..5776eaa6e4b47ca5234c578fb7d6cc516c2a5b40 100644
+--- a/easytier-core/src/gateway/proxy/udp_proxy_engine.rs
++++ b/easytier-core/src/gateway/proxy/udp_proxy_engine.rs
+@@ -133,11 +133,15 @@ pub enum UdpProxyAction {
+     Pass,
+ }
+
++// A restarted peer may reuse its virtual address and both UDP ports while
++// the previous socket is still draining. Keep the two return paths separate.
++type PeerUdpNatKey = (PeerId, UdpNatKey);
++
+ #[derive(Debug)]
+ pub struct UdpProxyEngine {
+     cidr_table: Arc<ProxyCidrTable>,
+-    nat_table: DashMap<UdpNatKey, Arc<UdpNatEntry>>,
+-    nat_ids: DashMap<UdpNatEntryId, UdpNatKey>,
++    nat_table: DashMap<PeerUdpNatKey, Arc<UdpNatEntry>>,
++    nat_ids: DashMap<UdpNatEntryId, PeerUdpNatKey>,
+     ip_reassembler: IpReassembler,
+     entry_ttl: Duration,
+     next_ip_id: AtomicU16,
+@@ -262,7 +266,8 @@ impl UdpProxyEngine {
+             SocketAddr::new(origin_dst_ip.into(), udp_packet.dst_port()),
+         );
+         let deny_dst = SocketAddr::new(real_dst_ip.into(), udp_packet.dst_port());
+-        let nat_entry = match self.nat_table.entry(nat_key) {
++        let key = (hdr.from_peer_id.get(), nat_key);
++        let nat_entry = match self.nat_table.entry(key) {
+             Entry::Occupied(entry) => entry.get().clone(),
+             Entry::Vacant(entry) => {
+                 let denied = runtime.should_deny_udp_proxy(deny_dst);
+@@ -275,7 +280,7 @@ impl UdpProxyEngine {
+                     virtual_ipv4,
+                     denied,
+                 ));
+-                self.nat_ids.insert(nat_entry.id(), nat_key);
++                self.nat_ids.insert(nat_entry.id(), key);
+                 tracing::info!(?packet, ?ipv4, ?udp_packet, "udp nat table entry created");
+                 entry.insert(nat_entry).clone()
+             }
+@@ -503,5 +508,38 @@ mod tests {
+         assert_eq!(udp.src_port(), 12345);
+         assert_eq!(udp.dst_port(), 53864);
+         assert_eq!(udp.payload(), b"reply");
++
++        // Reuse the tuple after a restart while the previous entry is still live.
++        let forward = |source| {
++            let mut packet = ZCPacket::new_with_payload(&request);
++            packet.fill_peer_manager_hdr(source, 2, PacketType::Data as u8);
++            let action = engine.handle_peer_packet(
++                &packet,
++                UdpProxyPeerContext {
++                    virtual_ipv4: Some("10.144.144.204".parse().unwrap()),
++                    enable_exit_node: false,
++                    no_tun: false,
++                },
++                &TestRuntime,
++            );
++            let UdpProxyAction::ForwardToSocket { entry_id, .. } = action else {
++                panic!("expected forward action");
++            };
++            entry_id
++        };
++        let reply_to = |id| {
++            let packets = engine
++                .handle_socket_response(id, "127.0.0.1:12345".parse().unwrap(), b"reply", 1280)
++                .unwrap();
++            packets[0].peer_manager_header().unwrap().to_peer_id.get()
++        };
++        assert_eq!(forward(1), entry_id);
++        let restarted = forward(3);
++        assert_ne!(restarted, entry_id);
++        assert_eq!(reply_to(restarted), 3);
++        assert_eq!(reply_to(entry_id), 1);
++        engine.remove_entry(entry_id);
++        assert_eq!(forward(3), restarted);
++        assert_eq!(reply_to(restarted), 3);
+     }
+ }

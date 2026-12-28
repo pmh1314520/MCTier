@@ -29,6 +29,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import top.pmh13.mctier.network.LobbyAddress
+import top.pmh13.mctier.network.PeerKey
+import top.pmh13.mctier.network.PeerQuality
+import top.pmh13.mctier.network.peerKey
+import top.pmh13.mctier.network.peerQuality
+import top.pmh13.mctier.network.probeLobbyPeers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -156,9 +161,7 @@ data class MctierUiState(
     val countdownRunning: Boolean = false,
     val downloadedFiles: List<String> = emptyList(),
     val downloadProgress: Map<String, Int> = emptyMap(), // 文件名 -> 下载进度(0~100)
-    val playerLatencies: Map<String, Int> = emptyMap(), // playerId -> 延迟ms，-1=不可达
-    val playerLossRates: Map<String, Int> = emptyMap(), // playerId -> 丢包率(%)
-    val playerConnTypes: Map<String, String> = emptyMap(), // playerId -> "p2p"|"relay"
+    val peerSamples: Map<PeerKey, PeerQuality> = emptyMap(),
     val versionError: top.pmh13.mctier.data.VersionAlert? = null, // 服务器要求最低版本不满足，强制更新并禁止建/进大厅
     val startupUpdateChecked: Boolean = false, // 完成、失败或超时后才放行启动赞助提示
     val updateAvailable: AvailableUpdate? = null, // Gitee 检测到的新版本号和更新日志（可选更新）
@@ -178,7 +181,9 @@ data class MctierUiState(
     val emojiBuiltinError: String? = null,
     val emojiBuiltinDownloaded: Int = 0,
     val emojiBuiltinTotal: Int = 0,
-)
+) {
+    fun qualityFor(player: Player): PeerQuality? = player.peerKey()?.let { peerSamples[it] }
+}
 
 enum class RecallChatResult { Success, Expired, Unavailable }
 
@@ -396,29 +401,23 @@ class MctierRepository(private val context: Context) {
         ioScope.launch {
             while (true) {
                 delay(5000)
+                val generation = lobbyLifecycleGeneration
                 val st = _state.value
-                if (st.state == AppConnectionState.InLobby) {
-                    val others = st.players.filter { it.id != st.playerId && !it.virtualIp.isNullOrBlank() }
-                    if (others.isNotEmpty()) {
-                        // 多次探测以估算延迟与丢包率
-                        val latencyResults = HashMap<String, Int>()
-                        val lossResults = HashMap<String, Int>()
-                        others.forEach { p ->
-                            val samples = (1..4).map { measureLatency(p.virtualIp!!) }
-                            val ok = samples.filter { it >= 0 }
-                            latencyResults[p.id] = if (ok.isEmpty()) -1 else ok.average().toInt()
-                            lossResults[p.id] = ((samples.size - ok.size) * 100 / samples.size)
-                        }
-                        // 连接类型(P2P/中继)：解析 EasyTier 路由信息
-                        val connByIp = runCatching { networkController.peerConnectionTypes() }.getOrDefault(emptyMap())
-                        val connResults = others.associate { p -> p.id to (connByIp[p.virtualIp] ?: "") }
-                        _state.update {
-                            it.copy(
-                                playerLatencies = it.playerLatencies + latencyResults,
-                                playerLossRates = it.playerLossRates + lossResults,
-                                playerConnTypes = it.playerConnTypes + connResults.filterValues { v -> v.isNotBlank() },
-                            )
-                        }
+                if (st.state != AppConnectionState.InLobby) continue
+                val peers = st.players.filter { it.id != st.playerId }.mapNotNull { it.peerKey() }
+                val probes = probeLobbyPeers(peers.map { it.ip })
+                if (!isCurrentLobbyGeneration(generation)) continue
+                val routes = if (peers.isEmpty()) emptyMap() else networkController.peerRoutes()
+                val samples = peers.associateWith { key ->
+                    peerQuality(routes[key.ip], probes[key.ip], st.peerSamples[key])
+                }
+                _state.update { latest ->
+                    if (!isCurrentLobbyGeneration(generation) || latest.state != AppConnectionState.InLobby ||
+                        latest.lobby?.id != st.lobby?.id || latest.lobby?.virtualIp != st.lobby?.virtualIp ||
+                        latest.playerId != st.playerId) latest
+                    else {
+                        val active = latest.players.mapNotNull { it.peerKey() }.toSet()
+                        latest.copy(peerSamples = samples.filterKeys { it in active })
                     }
                 }
             }
@@ -504,6 +503,8 @@ class MctierRepository(private val context: Context) {
             putBoolean("latencyFirst", settings.latencyFirst)
             putBoolean("multiThread", settings.multiThread)
             putBoolean("useSmoltcp", settings.useSmoltcp)
+            putBoolean("enableUdpFec", settings.enableUdpFec)
+            putBoolean("allowUpnp", settings.allowUpnp)
             putBoolean("enableKcpProxy", settings.enableKcpProxy)
             putBoolean("enableQuicProxy", settings.enableQuicProxy)
             putBoolean("disableP2p", settings.disableP2p)
@@ -631,7 +632,7 @@ class MctierRepository(private val context: Context) {
                 if (!isCurrentLobbyGeneration(generation)) return@launch
                 stopLobbyResources()
                 if (!isCurrentLobbyGeneration(generation)) return@launch
-                _state.update { it.copy(state = AppConnectionState.Connecting, error = null, playerId = identityId) }
+                _state.update { it.copy(state = AppConnectionState.Connecting, error = null, playerId = identityId, peerSamples = emptyMap()) }
                 runCatching {
                     LobbyAddress.recover(addressAttempt, preferredHost = settings.preferredVirtualIpHost) { attempt ->
                         var accepted = false
@@ -645,6 +646,8 @@ class MctierRepository(private val context: Context) {
                                 asExitNode = settings.enableAsExitNode,
                                 multiThread = settings.multiThread,
                                 useSmoltcp = settings.useSmoltcp,
+                                enableUdpFec = settings.enableUdpFec,
+                                allowUpnp = settings.allowUpnp,
                                 enableKcpProxy = settings.enableKcpProxy,
                                 enableQuicProxy = settings.enableQuicProxy,
                                 disableP2p = settings.disableP2p,
@@ -842,6 +845,7 @@ class MctierRepository(private val context: Context) {
                 lobby = null,
                 players = emptyList(),
                 chatMessages = emptyList(),
+                peerSamples = emptyMap(),
                 chatReady = false,
                 chatConnectionError = null,
                 unreadChatMessages = emptyMap(),
@@ -998,7 +1002,7 @@ class MctierRepository(private val context: Context) {
             }
             val data = "data:${encoded.mime};base64," + Base64.encodeToString(encoded.bytes, Base64.NO_WRAP)
             val message = ChatMessage(wire.id, current.playerId, current.settings.playerName, wire.content, wire.timestamp * 1000, mine = true, type = "voice", imageBase64 = data, recipientId = recipientId)
-            _state.update { if (it.lobby?.id != current.lobby?.id || it.playerId != current.playerId) it else it.copy(chatMessages = orderedChatMessages(it.chatMessages.filterNot { m -> m.id == pending.id } + message)) }
+            _state.update { if (it.lobby?.id != current.lobby?.id || it.playerId != current.playerId) it else it.copy(chatMessages = orderedChatMessages(it.chatMessages.map { m -> if (m.id == pending.id) message else m })) }
         }
     }
 
@@ -1552,17 +1556,6 @@ class MctierRepository(private val context: Context) {
         }
     }
 
-    /** 测量与某玩家的延迟(ms)：用 TCP 连接其聊天端口的耗时估算，失败返回 -1 */
-    private fun measureLatency(ip: String): Int = try {
-        val start = System.currentTimeMillis()
-        java.net.Socket().use { sock ->
-            sock.connect(java.net.InetSocketAddress(ip, top.pmh13.mctier.data.ChatServerPort), 2000)
-        }
-        (System.currentTimeMillis() - start).toInt()
-    } catch (e: Exception) {
-        -1
-    }
-
     // ==================== 版本检测与客户端内更新 ====================
     fun checkUpdateOnStart() {
         // Activity recreation and first-consent callbacks share one check per process.
@@ -1827,7 +1820,7 @@ class MctierRepository(private val context: Context) {
                 delay(800)
                 if (generation != remoteControlAcceptGeneration || pendingRcRequest != req || _state.value.state != AppConnectionState.InLobby) return@launch
                 pendingRcRequest = null
-                remoteControlController?.accept(projectionData, req.sessionId, req.fromId, req.fromName)
+                remoteControlController?.accept(projectionData, req.sessionId, req.fromId, req.fromName, screenShareQuality())
             } finally {
                 if (generation == remoteControlAcceptGeneration) remoteControlAcceptJob = null
             }
@@ -3270,6 +3263,8 @@ class MctierRepository(private val context: Context) {
         latencyFirst = prefs.getBoolean("latencyFirst", true),
         multiThread = prefs.getBoolean("multiThread", true),
         useSmoltcp = prefs.getBoolean("useSmoltcp", false),
+        enableUdpFec = prefs.getBoolean("enableUdpFec", false),
+        allowUpnp = prefs.getBoolean("allowUpnp", false),
         enableKcpProxy = prefs.getBoolean("enableKcpProxy", false),
         enableQuicProxy = prefs.getBoolean("enableQuicProxy", false),
         disableP2p = prefs.getBoolean("disableP2p", false),

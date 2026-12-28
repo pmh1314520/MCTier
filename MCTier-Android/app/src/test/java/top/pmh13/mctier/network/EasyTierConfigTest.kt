@@ -15,6 +15,10 @@ class EasyTierConfigTest {
         peers = listOf("tcp://127.0.0.1:11010"),
         virtualIp = "10.126.126.42/24",
         privateMode = enabled,
+        enableUdpFec = enabled,
+        allowUpnp = enabled,
+        compressionZstd = enabled,
+        acceptDns = enabled,
     )
 
     @Test fun privateModeIsAnExplicitBooleanInFlags() {
@@ -26,6 +30,39 @@ class EasyTierConfigTest {
             assertTrue(text.contains("network_name = \"MCTier-test\""))
             assertTrue(text.contains("network_secret = \"test-password\""))
         }
+    }
+
+    @Test fun tomlStringsEscapeSpecialCharactersWithoutChangingTableLayout() {
+        val config = buildEasyTierConfig("test", "大厅", "a\nb\r\t\"\\", "name", emptyList(), "10.126.126.9/24")
+        assertTrue(config.lines().contains("network_secret = \"a\\u000ab\\u000d\\u0009\\\"\\\\\""))
+        assertTrue(config.lines().contains("network_name = \"大厅\""))
+    }
+
+    @Test fun flagsAndRoutesMatchThePinnedKernel() {
+        assertTrue(config(false).contains("disable_upnp = true"))
+        assertTrue(config(false).contains("enable_udp_fec = false"))
+        assertTrue(config(true).contains("enable_udp_fec = true"))
+        assertTrue(config(true).contains("disable_upnp = false"))
+        assertTrue(config(true).contains("data_compress_algo = \"Zstd\""))
+        val json = """{"map":{"a":{"routes":[]},"ab":{"running":true,
+            "my_node_info":{"virtual_ipv4":{"address":{"addr":176061953},"network_length":24}},
+            "routes":[{"cost":1},{"cost":2,"path_latency":37,"ipv4_addr":{"address":{"addr":176061954}}},
+            {"cost":1,"ipv4_addr":{"address":{"addr":2130706433}}}]}}}"""
+        val snapshot = EasyTierSnapshot.parse(json, "ab")!!
+        assertEquals("10.126.126.1/24", snapshot.localIp())
+        assertEquals(mapOf("10.126.126.2" to PeerRoute("relay", 37)), snapshot.routes())
+        assertNull(EasyTierSnapshot.parse(json, "a"))
+        assertNull(EasyTierSnapshot.parse(json.replace("true", "false"), "ab"))
+        assertNull(EasyTierSnapshot.parse(json, "missing"))
+        assertNull(EasyTierSnapshot.parse("{", "ab"))
+    }
+
+    @Test fun parsesNativeProtobufSnapshot() {
+        // Serialized with EasyTier 2.7.2's own NetworkInstanceRunningInfoMap and serde_json.
+        val json = """{"map":{"ab":{"my_node_info":{"virtual_ipv4":{"address":{"addr":176061953},"network_length":24}},"routes":[{"ipv4_addr":{"address":{"addr":176061954},"network_length":24},"cost":2,"path_latency":37}],"running":true}}}"""
+        val snapshot = EasyTierSnapshot.parse(json, "ab")!!
+        assertEquals("10.126.126.1/24", snapshot.localIp())
+        assertEquals(PeerRoute("relay", 37), snapshot.routes()["10.126.126.2"])
     }
 
     @Test fun privateModeConfigurationsPassNativeParser() {

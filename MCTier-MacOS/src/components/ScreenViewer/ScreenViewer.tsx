@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
+import { ScreenTools } from './ScreenTools';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
@@ -29,7 +29,7 @@ export const ScreenViewer: React.FC<ScreenViewerProps> = ({ shareId, playerName 
 
     let checkInterval: ReturnType<typeof setInterval> | undefined;
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || document.querySelector('.screen-tools-menu')) return;
       event.preventDefault();
       screenShareService.stopViewingScreen(safeShareId);
       void getCurrentWebviewWindow().close();
@@ -114,29 +114,7 @@ export const ScreenViewer: React.FC<ScreenViewerProps> = ({ shareId, playerName 
 
   return (
     <div className="screen-viewer">
-      {/* 顶部信息栏 */}
-      <motion.div
-        className="viewer-controls"
-        initial={{ y: -100, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        transition={{ duration: 0.3 }}
-      >
-        <div className="viewer-info">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-            <line x1="8" y1="21" x2="16" y2="21" />
-            <line x1="12" y1="17" x2="12" y2="21" />
-          </svg>
-          <span>{safePlayerName} {tl('的屏幕', '\'s Screen')}</span>
-        </div>
-        
-        <button className="close-viewer-btn" onClick={handleClose} title={tl('关闭', 'Close')}>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <line x1="18" y1="6" x2="6" y2="18" />
-            <line x1="6" y1="6" x2="18" y2="18" />
-          </svg>
-        </button>
-      </motion.div>
+      <ScreenTools title={tl(`${safePlayerName} 的屏幕`, `${safePlayerName}'s screen`)} onStop={handleClose} />
 
       {/* 视频显示区域 */}
       <div className="viewer-content">

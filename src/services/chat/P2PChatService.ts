@@ -43,6 +43,7 @@ const CHAT_SERVER_PORT = 14540;
 class P2PChatService {
   private selfStreamAbortController: AbortController | null = null;
   private selfReconnectTimer: number | null = null;
+  private reconnectDelay = 150;
   private historyReconcileTimer: number | null = null;
   private historyReconcileInFlight = false;
   private historySince = 0;
@@ -147,7 +148,7 @@ class P2PChatService {
         this.selfStreamAbortController.abort();
         this.selfStreamAbortController = null;
       }
-      if (!this.selfStreamAbortController) void this.connectToSelfStream();
+      if (!this.selfStreamAbortController && !this.selfReconnectTimer) void this.connectToSelfStream();
     }, 10000);
   }
 
@@ -230,9 +231,10 @@ class P2PChatService {
         method: 'GET',
         headers: {
           Accept: 'text/event-stream',
-          'Cache-Control': 'no-cache',
           'x-mctier-chat-token': this.chatToken,
         },
+        // An explicit Cache-Control header fails the LAN server's CORS preflight.
+        // Use Fetch's cache mode so only the token requires preflight approval.
         cache: 'no-store',
         signal: controller.signal,
       });
@@ -249,6 +251,7 @@ class P2PChatService {
         if (controller.signal.aborted || this.selfStreamAbortController !== controller) return;
         if (done) break;
         this.lastStreamActivity = Date.now();
+        this.reconnectDelay = 150;
         buffer += decoder.decode(value, { stream: true });
         buffer = this.consumeSseFrames(buffer);
       }
@@ -287,19 +290,22 @@ class P2PChatService {
   }
 
   /**
-   * 安排在 2 秒后重连本机消息流（仅在仍处于监听状态时）
+   * A single local disconnect should not delay chat by two seconds. Back off
+   * repeated failures; only a live stream (data or heartbeat) resets the delay.
    */
   private scheduleSelfReconnect(): void {
     if (this.selfReconnectTimer) {
       clearTimeout(this.selfReconnectTimer);
     }
+    const delay = this.reconnectDelay;
+    this.reconnectDelay = Math.min(2000, delay * 2);
     this.selfReconnectTimer = window.setTimeout(() => {
       this.selfReconnectTimer = null;
       if (this.isListening) {
         console.log('🔄 [P2PChatService] 重新连接本机消息流');
         this.connectToSelfStream();
       }
-    }, 2000);
+    }, delay);
   }
 
   /**
@@ -325,7 +331,7 @@ class P2PChatService {
     if (messageType !== 'announce' && messageType !== 'voicegroup' && messageType !== 'todo' && messageType !== 'recall' && messageType !== 'avatar' && !playerName) return;
     if (messageType === 'image' && !this.isSafeImageBytes(msg.image_data)) return;
     const attachment = messageType === 'file' ? parseChatAttachment(content) : null;
-    if (messageType === 'file' && (!attachment || msg.image_data != null)) return;
+    if (messageType === 'file' && (!attachment || (msg.image_data !== null && msg.image_data !== undefined))) return;
 
     const safeMessage: BackendChatMessage = {
       ...msg,
@@ -517,6 +523,7 @@ class P2PChatService {
   private stopListening(): void {
     this.isListening = false;
     this.listeningGeneration++;
+    this.reconnectDelay = 150;
     if (this.streamWatchdog) window.clearInterval(this.streamWatchdog);
     this.streamWatchdog = null;
 

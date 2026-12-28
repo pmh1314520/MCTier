@@ -6,7 +6,7 @@
   **虚拟局域网通用组网工具**
 
   <p>
-    <img src="https://img.shields.io/badge/version-3.10.0-blue?style=flat-square" alt="Version">
+    <img src="https://img.shields.io/badge/version-3.11.0-blue?style=flat-square" alt="Version">
     <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-2ea44f?style=flat-square" alt="Windows 10/11">
     <img src="https://img.shields.io/badge/Android-supported-3ddc84?style=flat-square" alt="Android">
     <img src="https://img.shields.io/badge/license-Custom-orange?style=flat-square" alt="License">
@@ -43,6 +43,8 @@
 ## 项目简介
 
 MCTier 基于 EasyTier 与 WebRTC，用来把不同网络环境下的设备组到同一个虚拟局域网中。它不是 Minecraft 专属工具，也不只服务游戏场景；只要你需要跨网络访问局域网服务、临时协作、语音沟通、文件夹共享或屏幕共享，都可以用 MCTier 搭一个轻量大厅。
+
+**[3.11.0 更新日志](docs/CHANGELOG-3.11.0.md)**：升级 EasyTier 2.7.2，修复短暂断线后仍探测旧地址、无 TUN 转发重连后 UDP 回包丢失、跨端私聊顺序错乱等问题。连接诊断中的 `≈` 表示路径估算值，不计入平均延迟或评分。
 
 典型用途包括：
 
@@ -168,7 +170,7 @@ MCTier 基于 EasyTier 与 WebRTC，用来把不同网络环境下的设备组�
 
 ### 进阶与其他
 
-- **EasyTier 高级网络配置**：提供全局与单大厅级高级参数（KCP/QUIC 代理、延迟优先、P2P/打洞开关等），以及 SOCKS5、端口转发等出口节点设置。
+- **EasyTier 高级网络配置**：提供全局与单大厅级高级参数（KCP/QUIC 代理、延迟优先、P2P/打洞开关等），以及 SOCKS5、端口转发等出口节点设置。UDP 前向纠错（FEC）和 UPnP 默认关闭；FEC 会增加流量，UPnP 仅建议在可信网络中开启。
 - **物理设备绑定**：EasyTier 高级配置支持绑定指定物理网络设备，并在启动网络时使用正确的绑定参数。
 - **本地数据统计**：纯本地统计联机时长、加入/房主次数、活跃时段与常玩伙伴排行，绝不上报网络。
 - **新手引导向导**：首次启动逐步检测运行环境（权限、防火墙、安全软件）并一键修复。
@@ -252,13 +254,18 @@ docker compose -f docker-compose-http.yml logs -f
 .\scripts\build-easytier-npcap-free.ps1
 ```
 
-第一个脚本从 EasyTier 官方 Release 下载 `easytier-windows-x86_64-v2.5.0.zip`，逐个校验 SHA-256（任一不匹配即中止），再放入 `src-tauri/resources/binaries/`。已存在且校验通过的文件会被跳过；如需强制重新获取请加 `-Force`。
+第一个脚本从 EasyTier 官方 Release 下载 `easytier-windows-x86_64-v2.7.2.zip`，逐个校验 SHA-256（任一不匹配即中止），再放入 `src-tauri/resources/binaries/`。已存在且校验通过的文件会被跳过；如需强制重新获取请加 `-Force`。
 
-第二个脚本单独存在是有原因的：EasyTier 官方构建的 `easytier-core.exe` 在 PE 导入表中**静态导入** Npcap 的 `packet.dll`，而 Npcap 不是开源软件、未经 Nmap Project 书面许可不得随其他软件再分发。该脚本会克隆 EasyTier v2.5.0（同一 commit，不涉及版本升级）、应用 [patches/pnet_datalink-0.35.0-no-npcap.patch](patches/pnet_datalink-0.35.0-no-npcap.patch) 去掉这个导入，并在构建后解析产物导入表作为硬门槛。需要 `cargo`（MSVC 工具链）、`protoc` 与 `libclang`。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 第 8 节。
+第二个脚本从 EasyTier v2.7.2（`2d5d1c9e`）源码应用 [UDP 代理重连补丁](patches/easytier-2.7.2-udp-rejoin.patch) 后构建 core 和 cli，并关闭 `faketcp` 特性。脚本会检查两个文件的 PE 导入表，拒绝打包依赖 Npcap 的产物。需安装 Rust（MSVC）、7-Zip、`protoc` 和 `libclang`。详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 第 8 节。
+
+可选回归测试：`python scripts/test-easytier-reconnect.py src-tauri/resources/binaries`。脚本使用三个独立的本机进程测试无 TUN 模式，分别通过 TCP 和 UDP 组网，在发送端重启前后校验直连及两跳 UDP 回包。测试不需要管理员权限，不创建虚拟网卡。
 
 ### 第二步：构建
+
+建议使用 Rust stable 和 Node.js 22。请保留仓库根目录 `vendor/` 中的两份桌面依赖源码和许可证。系统需有 `curl` 和支持 bzip2 的 `tar`；离线编译可用 `SHERPA_ONNX_ARCHIVE_DIR` 指向已下载的 [Sherpa 静态归档](vendor/sherpa-onnx-sys/README.md) 所在目录。构建会核对归档的 SHA-256。
+
 ```bash
-npm install
+npm ci
 npm run tauri dev
 # 发布 Windows NSIS 安装包（推荐使用仓库内固定 Node）
 npm run tauri build -- --bundles nsis --ci
@@ -390,16 +397,15 @@ Source: https://github.com/EasyTier/EasyTier
 
 | 组件 | 平台 | 版本 | Commit | 许可证 | 是否修改 |
 | --- | --- | --- | --- | --- | --- |
-| EasyTier | Windows（独立进程） | v2.5.0 | `88a45d11...` | LGPL-3.0 | 否 |
-| EasyTier | Android（`.so` 动态库） | 基于 v2.6.0 | `79b562cd...` | LGPL-3.0 | 是（见补丁） |
+| EasyTier | Windows（独立进程） | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | 是，UDP 代理重连补丁 |
+| EasyTier | Android（`.so` 动态库） | v2.7.2 | `2d5d1c9e...` | LGPL-3.0 | 是，UDP 代理重连补丁 |
 
 相关文件：
 
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — 版本、commit、修改状态、源码获取方式、二进制 SHA-256
 - [LICENSE-LGPL-3.0.txt](LICENSE-LGPL-3.0.txt) — LGPL-3.0 全文
 - [LICENSE-GPL-3.0.txt](LICENSE-GPL-3.0.txt) — GPL-3.0 全文（LGPL-3.0 以引用方式并入）
-- [patches/easytier-2.6.0-mctier-android.patch](patches/easytier-2.6.0-mctier-android.patch) — Android 端 EasyTier 修改补丁
-- [patches/pnet_datalink-0.35.0-no-npcap.patch](patches/pnet_datalink-0.35.0-no-npcap.patch) — 移除 Windows 端对 Npcap `Packet.dll` 的静态链接依赖
+- [scripts/build-easytier-npcap-free.ps1](scripts/build-easytier-npcap-free.ps1) — 构建无需 Npcap 的 Windows 内核及 CLI
 - [docs/android/rebuild-with-modified-easytier.md](docs/android/rebuild-with-modified-easytier.md) — 用自行修改的 EasyTier 重新构建 Android 版
 - [licenses/](licenses/) — 各第三方许可证全文（LGPL-3.0、GPL-3.0、GPL-2.0、Apache-2.0、MIT、BSD-3-Clause、Wintun）
 

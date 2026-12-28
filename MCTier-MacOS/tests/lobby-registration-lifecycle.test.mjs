@@ -23,10 +23,12 @@ for (const failed of [false, true]) {
   test(`lobby effect ${failed ? 'shows registration failure' : 'observes the first host and roster'} before displaying a ready lobby`, async () => {
     const events = [];
     const callbacks = {};
+    let member;
     let complete;
     const finished = new Promise(resolve => { complete = resolve; });
     const store = {
       appState: 'connecting',
+      getPlayerById: id => member?.id === id ? member : undefined,
       setAppState(state) { this.appState = state; events.push(['screen', state]); },
       currentPlayerId: 'local', config: { playerName: 'Local' }, versionError: null,
       setSignalingStatus(status, error) { events.push(['status', status, error]); if (status === 'failed') complete(); },
@@ -37,17 +39,17 @@ for (const failed of [false, true]) {
       ? async () => {
           if (failed) throw new Error('virtual adapter unavailable');
           callbacks.onLobbyMeta?.({ hostId: 'local' });
-          callbacks.onPlayerJoined?.('remote', 'Remote', '10.126.126.2');
+          callbacks.onPlayerJoined?.('remote', 'Remote', '10.126.126.2', undefined, false, '4');
           callbacks.onSignalingStatus?.('connected');
         }
-      : callback => { callbacks[name] = callback; }
+      : (callback, update) => { callbacks[name] = callback; if (name === 'onPlayerJoined') callbacks.update = update; }
     });
     vm.runInNewContext(compiled, {
       appState: 'connecting', lobby: { name: 'Test', password: '', virtualIp: '10.126.126.1', entryMode: 'create' },
       lobbySessionCoordinator: { current: () => ({}), isCurrent: () => true, assertCurrent() {} },
       useAppStore: { getState: () => store }, webrtcClient,
-      addPlayer(player) { events.push(['player', player.id]); }, removePlayer() {},
-      updatePlayerStatus() {}, setPlayerSpeaking() {}, addChatMessage() {},
+      addPlayer(player) { member = player; events.push(['player', player.id]); }, removePlayer() {},
+      updatePlayerStatus(id, profile) { assert.equal(id, member.id); member = { ...member, ...profile }; }, setPlayerSpeaking() {}, addChatMessage() {},
       speakingDetector: { setCallback() {} },
       fileShareService: { async startServer() { complete(); } },
       async invoke(command) { events.push(['invoke', command]); },
@@ -56,6 +58,17 @@ for (const failed of [false, true]) {
       tl: text => text, sanitizeUntrustedText: text => text,
     });
     await finished;
+    if (!failed) {
+      assert.equal(member.sessionGeneration, '4');
+      Object.assign(member, { isMuted: true, micEnabled: true, avatarData: 'avatar' });
+      const before = { ...member };
+      const changed = { name: 'Renamed', virtualIp: '10.126.126.9', useDomain: false, sessionGeneration: '5' };
+      callbacks.update('remote', changed);
+      assert.deepEqual(member, { ...before, ...changed });
+      const stable = member;
+      callbacks.update('remote', changed);
+      assert.equal(member, stable, 'unchanged roster must not re-render the lobby');
+    }
     assert.deepEqual(events, failed
       ? [['invoke', 'leave_lobby'], ['status', 'failed', 'virtual adapter unavailable']]
       : [['host', 'local'], ['player', 'remote'], ['status', 'connected', undefined], ['screen', 'in-lobby']]);

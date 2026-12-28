@@ -1,6 +1,6 @@
 # 使用自行修改的 EasyTier 重新构建 MCTier Android 版
 
-本文档说明如何获取 EasyTier 源码、应用（或替换）MCTier 所作的修改、编译 `.so`、
+本文档说明如何获取 EasyTier 源码、按需修改源码、编译 `.so`、
 替换 APK 内的 EasyTier 动态库、重新打包、签名、安装，并验证修改确实生效。
 
 本文档用于履行 LGPL-3.0 对“使用者可用自行修改的库版本重新构建并运行程序”的要求。
@@ -17,7 +17,8 @@
 
 仓库内源路径：`MCTier-Android/app/src/main/jniLibs/<abi>/`
 
-`libeasytier_android_jni.so` 动态链接 `libeasytier_ffi.so`；Android 侧由
+v2.7.2 的 JNI 库在构建时已编入 EasyTier FFI 的 Rust 代码，不动态依赖单独的 FFI 库。
+应用仍加载两个库，修改 FFI 时请一并重建、替换两者，不能只替换 `libeasytier_ffi.so`。Android 侧由
 `MCTier-Android/app/src/main/java/com/easytier/jni/EasyTierJNI.kt` 通过 JNI 调用。
 
 ---
@@ -25,7 +26,7 @@
 ## 1. 环境准备
 
 - Rust 工具链（rustup + cargo），版本需满足 EasyTier `rust-version` 要求
-- Android NDK r26（如 `26.1.10909125`），并设置 `ANDROID_NDK_ROOT`
+- Android NDK r27（本次使用 `27.0.12077973`），并设置 `ANDROID_NDK_ROOT`
 - LLVM（提供 `libclang.dll`），设置 `LIBCLANG_PATH`
 - JDK 17 与 Android SDK（用于重新打包 APK）
 - `protoc`（EasyTier 构建 proto 时需要）
@@ -38,38 +39,28 @@ rustup target add aarch64-linux-android
 
 ## 2. 获取 EasyTier 源码
 
-MCTier 当前 Android 版使用的基线为 **EasyTier v2.6.0**
-（commit `79b562cdc9f1dc3f52195a47a02cf83542c225ab`）。
+MCTier 当前 Android 版使用的基线为 **EasyTier v2.7.2**
+（commit `2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c`）。
 
 ```powershell
 git clone https://github.com/EasyTier/EasyTier.git EasyTier-main
 cd EasyTier-main
-git checkout 79b562cdc9f1dc3f52195a47a02cf83542c225ab
+git checkout 2d5d1c9ee8538dbed4e3111f4f19e73a279a7d3c
 ```
 
 ---
 
-## 3. 应用 MCTier 的修改
+## 3. 核对源码
 
-MCTier 对 EasyTier 所作的完整修改以补丁形式提供：
+MCTier 3.11.0 使用 v2.7.2 加 `patches/easytier-2.7.2-udp-rejoin.patch`，不使用历史 2.6.0 补丁。默认执行 `MCTier-Android/scripts/build-easytier-jni.ps1` 会在临时目录中准备固定源码并应用补丁。需要 Node.js 22、Git 及上述工具链。
 
-```powershell
-git apply --check ..\MCTier桌面应用\patches\easytier-2.6.0-mctier-android.patch
-git apply         ..\MCTier桌面应用\patches\easytier-2.6.0-mctier-android.patch
-```
-
-校验补丁完整性（可选）：
+若要自行修改，在 MCTier 仓库根目录运行以下命令，指定一个**不存在**的目标目录。此命令只读取本地源仓库的固定提交，不带入工作区改动。省略最后一个参数可从上游克隆。
 
 ```powershell
-Get-FileHash ..\MCTier桌面应用\patches\easytier-2.6.0-mctier-android.patch -Algorithm SHA256
-# 预期: A9563F1798C86EF7DC123F6037568C37771CD3B464F4100CDA8EE94D9F2E951A
+node scripts/prepare-easytier.mjs prepare ..\EasyTier-patched ..\EasyTier-main
 ```
 
-补丁涉及 22 个文件（21 个修改 + 1 个新增 `easytier-contrib/easytier-android-jni/build.rs`），
-逐项目的见 `THIRD_PARTY_NOTICES.md` §5。
-
-**如果你想使用自己的修改**：跳过本节，或在应用补丁后继续按需修改源码。
-LGPL-3.0 允许你自由修改 EasyTier 部分。
+核对新目录里的 `git diff` 后可自行编辑。下一步只传 `-EasyTierRoot` 时脚本会原样编译指定目录，不重复应用补丁。
 
 ---
 

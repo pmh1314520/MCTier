@@ -664,13 +664,15 @@ function MainWindowApp() {
             }
           });
           webrtcClient.onPlayerJoined(
-            (playerId, playerName, virtualIp, virtualDomain, useDomain) => {
+            (playerId, playerName, virtualIp, virtualDomain, useDomain, sessionGeneration) => {
+              if (!lobbySessionCoordinator.isCurrent(sessionTicket)) return;
               console.log(
                 `WebRTC: 玩家加入 - ${playerName} (${playerId}), 虚拟IP: ${virtualIp || '未知'}, 虚拟域名: ${virtualDomain || '未设置'}, 使用域名: ${useDomain || false}`
               );
               addPlayer({
                 id: playerId,
                 name: playerName,
+                sessionGeneration,
                 virtualIp: virtualIp,
                 virtualDomain: virtualDomain,
                 useDomain: useDomain,
@@ -678,6 +680,14 @@ function MainWindowApp() {
                 isMuted: false,
                 joinedAt: new Date().toISOString(),
               });
+            },
+            (playerId, profile) => {
+              if (!lobbySessionCoordinator.isCurrent(sessionTicket)) return;
+              const current = useAppStore.getState().getPlayerById(playerId);
+              if (current && (current.virtualIp !== profile.virtualIp || current.sessionGeneration !== profile.sessionGeneration ||
+                current.name !== profile.name || current.virtualDomain !== profile.virtualDomain || current.useDomain !== profile.useDomain)) {
+                updatePlayerStatus(playerId, profile);
+              }
             }
           );
 

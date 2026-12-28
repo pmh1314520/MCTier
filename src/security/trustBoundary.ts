@@ -23,8 +23,9 @@ export const MAX_SESSION_ID_LENGTH = 192;
 export const MAX_RELATIVE_PATH_LENGTH = 4096;
 export const MAX_PATH_SEGMENT_LENGTH = 255;
 
-const DISALLOWED_CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
-const ENDPOINT_CONTROL_OR_SPACE = /[\u0000-\u0020\u007F]/;
+// Preserve tab, LF and CR in display text; omit other ASCII controls and DEL.
+const DISALLOWED_CONTROL_CHARS = /[^\t\n\r\x20-\x7e\x80-\uffff]/g;
+const ASCII_CONTROL = /[^\x20-\x7e\x80-\uffff]/;
 const IMAGE_DATA_URL_PATTERN = /^data:image\/(?:jpeg|png|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i;
 const CHAT_TOKEN_PATTERN = /^[A-Fa-f0-9]{64}$/;
 const CHAT_PUBLIC_KEY_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -72,7 +73,7 @@ export function isSafePathSegment(value: unknown): value is string {
     value.length <= MAX_PATH_SEGMENT_LENGTH &&
     value !== '.' &&
     value !== '..' &&
-    !/[\\/\u0000-\u001F\u007F]/.test(value)
+    !/[\\/]/.test(value) && !ASCII_CONTROL.test(value)
   );
 }
 
@@ -82,7 +83,7 @@ export function isSafePathSegment(value: unknown): value is string {
 export function isSafeRelativePath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > MAX_RELATIVE_PATH_LENGTH) return false;
   if (value === '') return true;
-  if (value.startsWith('/') || value.includes('\\') || /[\u0000-\u001F\u007F]/.test(value)) return false;
+  if (value.startsWith('/') || value.includes('\\') || ASCII_CONTROL.test(value)) return false;
   return value.split('/').every((segment) => isSafePathSegment(segment));
 }
 
@@ -115,7 +116,7 @@ export function sanitizeImageDataUrl(value: unknown): string | undefined {
 }
 
 function hasSafeEndpointCharacters(value: string): boolean {
-  return value.length > 0 && !ENDPOINT_CONTROL_OR_SPACE.test(value);
+  return value.length > 0 && !value.includes(' ') && !ASCII_CONTROL.test(value);
 }
 
 export function isSafeSignalingServer(value: unknown): value is string {

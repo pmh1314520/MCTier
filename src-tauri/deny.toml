@@ -36,3 +36,12 @@ wildcards = "allow"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# 仅识别仓库内两份自有代码的根目录 LICENSE。第三方许可名单保持不变。
+[[licenses.exceptions]]
+name = "mctier"
+allow = ["LicenseRef-MCTier-NonCommercial"]
+
+[[licenses.exceptions]]
+name = "mctier-image-optimizer"
+allow = ["LicenseRef-MCTier-NonCommercial"]
