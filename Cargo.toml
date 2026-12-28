@@ -21,7 +21,13 @@ members = [
 # shared/image-optimizer 刻意排除在外：Android 构建脚本以 `cargo ndk ... --locked` 在该目录下
 # 独立构建它，并把它自己的 Cargo.lock 声明为 Gradle 的构建输入。一旦并入本 workspace，
 # cargo 会改用根 lockfile 与根 target，--locked 可能失败、Gradle 的输入文件也会变成死文件。
-exclude = ["shared/image-optimizer"]
+# macOS 工程是独立的 Tauri crate，使用 MCTier-MacOS 自己的 Cargo.lock 和资源路径。
+# 它与根 src-tauri 同名 package，不能同时加入同一个 workspace。
+exclude = [
+    "shared/image-optimizer",
+    "MCTier-MacOS/src-tauri",
+    "MCTier-macOS/src-tauri",
+]
 resolver = "2"
 
 # 原先写在 src-tauri/Cargo.toml 与 shared/image-optimizer/Cargo.toml 里，两处都会被忽略，
