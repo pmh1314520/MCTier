@@ -29,6 +29,7 @@ import {
   type CommunityNode,
 } from '../../services/lobby/communityNodes';
 import './SettingsWindow.css';
+import { defaultCloseToTray } from '../../utils/platform';
 import { ComplianceDocuments } from '../ComplianceGate/ComplianceGate';
 
 /** 可自定义的全局快捷键项 */
@@ -75,7 +76,7 @@ export const SettingsWindow: React.FC<{ onClose: () => void }> = ({ onClose }) =
   const [usePrivateServer, setUsePrivateServer] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [rememberWindowPosition, setRememberWindowPosition] = useState(false);
-  const [closeToTray, setCloseToTray] = useState(false);
+  const [closeToTray, setCloseToTray] = useState(defaultCloseToTray);
   const [startMinimized, setStartMinimized] = useState(false);
   const [enableGpuRendering, setEnableGpuRendering] = useState(true);
   const [avatarData, setAvatarData] = useState<string | undefined>();
@@ -116,7 +117,7 @@ export const SettingsWindow: React.FC<{ onClose: () => void }> = ({ onClose }) =
       const ups = settings.usePrivateServer || false;
       const aot = settings.alwaysOnTop ?? false;
       const rwp = settings.rememberWindowPosition ?? false;
-      const ctt = settings.closeToTray ?? false;
+      const ctt = settings.closeToTray ?? defaultCloseToTray;
       const sm = settings.startMinimized ?? false;
       const egr = settings.enableGpuRendering ?? true;
       const fsdd = settings.fileShareDownloadDir || null;
@@ -195,9 +196,9 @@ export const SettingsWindow: React.FC<{ onClose: () => void }> = ({ onClose }) =
         usePrivateServer: false,
         privateEasytierServer: 'tcp://easytier.weiai.org.cn:11010',
         privateSignalingServer: 'wss://mctier.pmhs.top/signaling',
-        alwaysOnTop: true,
+        alwaysOnTop: false,
         rememberWindowPosition: false,
-        closeToTray: false,
+        closeToTray: defaultCloseToTray,
         startMinimized: false,
         enableGpuRendering: true,
         fileShareDownloadDir: null,
@@ -308,9 +309,9 @@ export const SettingsWindow: React.FC<{ onClose: () => void }> = ({ onClose }) =
         // 私有服务器配置：如果有值就保存，没有值就保存 null
         privateEasytierServer: merged.privateEasytierServer?.trim() || null,
         privateSignalingServer: merged.privateSignalingServer?.trim() || null,
-        alwaysOnTop: merged.alwaysOnTop !== undefined ? merged.alwaysOnTop : true,
+        alwaysOnTop: merged.alwaysOnTop !== undefined ? merged.alwaysOnTop : false,
         rememberWindowPosition: merged.rememberWindowPosition !== undefined ? merged.rememberWindowPosition : false,
-        closeToTray: merged.closeToTray !== undefined ? merged.closeToTray : false,
+        closeToTray: merged.closeToTray !== undefined ? merged.closeToTray : defaultCloseToTray,
         startMinimized: merged.startMinimized !== undefined ? merged.startMinimized : false,
         enableGpuRendering: merged.enableGpuRendering !== undefined ? merged.enableGpuRendering : true,
         // 自定义快捷键（空字符串表示禁用该快捷键，需原样传递而非转 null）

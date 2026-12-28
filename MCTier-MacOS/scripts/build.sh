@@ -83,8 +83,8 @@ export MCTIER_MACOS_EASYTIER_ARCH="${TARGET}"
 # 现在这段策略独立在 scripts/node-deps.sh（可单独测试）：依赖已就绪就跳过安装；
 # 确实要装时先备份现有 node_modules，装失败连同离线重试一起失败后自动还原。
 # 显式跳过（CI 已缓存依赖、离线环境依赖已就位）：
-#   MCTIER_SKIP_NPM_INSTALL=1 ./MCTier-macOS/build-dmg.command
-# shellcheck source=MCTier-macOS/scripts/node-deps.sh
+#   MCTIER_SKIP_NPM_INSTALL=1 ./build-dmg.command
+# shellcheck source=scripts/node-deps.sh
 source "${SCRIPT_DIR}/node-deps.sh"
 ensure_node_dependencies
 

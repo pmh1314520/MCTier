@@ -76,7 +76,7 @@ export const SettingsWindow: React.FC<{ onClose: () => void }> = ({ onClose }) =
   const [usePrivateServer, setUsePrivateServer] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [rememberWindowPosition, setRememberWindowPosition] = useState(false);
-  const [closeToTray, setCloseToTray] = useState(false);
+  const [closeToTray, setCloseToTray] = useState(defaultCloseToTray);
   const [startMinimized, setStartMinimized] = useState(false);
   const [enableGpuRendering, setEnableGpuRendering] = useState(true);
   const [avatarData, setAvatarData] = useState<string | undefined>();

@@ -3356,6 +3356,7 @@ dependencies = [
  "dirs 5.0.1",
  "futures-util",
  "hkdf 0.12.4",
+ "jiff 0.2.46",
  "keyring",
  "libc",
  "log",

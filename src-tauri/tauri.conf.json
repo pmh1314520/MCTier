@@ -119,7 +119,8 @@
         ]
       }
     },
-    "withGlobalTauri": false
+    "withGlobalTauri": false,
+    "macOSPrivateApi": true
   },
   "plugins": {
     "shell": {

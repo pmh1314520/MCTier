@@ -7,7 +7,7 @@
 #
 # 被 build.sh source，使用前需设置：
 #   ROOT        仓库根目录
-#   SCRIPT_DIR  MCTier-macOS/scripts
+#   SCRIPT_DIR  scripts
 # 可选环境变量：
 #   MCTIER_SKIP_NPM_INSTALL=1  跳过安装（依赖已就位时用，例如 CI 命中缓存）
 
@@ -61,7 +61,7 @@ ensure_node_dependencies() {
         printf '错误: 安装 Node 依赖失败（npm registry 不可达或返回错误）。可任选一种方式恢复：\n'
         printf '  1) 换镜像后重试：npm config set registry https://registry.npmmirror.com\n'
         printf '  2) 走本机缓存离线安装：npm ci --offline\n'
-        printf '  3) 依赖已可用时显式跳过：MCTIER_SKIP_NPM_INSTALL=1 ./MCTier-macOS/build-dmg.command\n'
+        printf '  3) 依赖已可用时显式跳过：MCTIER_SKIP_NPM_INSTALL=1 ./build-dmg.command\n'
       } >&2
       return 1
     fi

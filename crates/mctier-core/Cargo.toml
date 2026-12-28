@@ -33,6 +33,7 @@ thiserror = "2"
 log = "0.4"
 dirs = "5"
 chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "0.2", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 regex = "1"
 rand = "0.8"

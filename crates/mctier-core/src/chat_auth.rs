@@ -31,7 +31,6 @@ use std::collections::{HashMap, VecDeque};
 
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-use p256::elliptic_curve::Generate;
 use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
 use sha2::{Digest, Sha256};
 
@@ -288,8 +287,7 @@ impl ChatSigner {
 
     /// Generate a fresh identity (also used for isolated test peers).
     pub fn generate() -> Result<Self, String> {
-        let signing_key = SigningKey::try_generate()
-            .map_err(|error| format!("生成聊天身份失败: {error}"))?;
+        let signing_key = SigningKey::random(&mut rand::thread_rng());
         Self::from_signing_key(signing_key)
     }
 
@@ -320,12 +318,12 @@ impl ChatSigner {
     /// 中开启（等价于原来同 crate 内 cfg(test) 的效果）。
     #[cfg(not(any(test, feature = "test-identity")))]
     pub fn local_identity() -> Result<Self, String> {
-        let entry = crate::modules::secret_store::system_entry("chat-identity-p256-v1")
+        let entry = crate::secret_store::system_entry("chat-identity-p256-v1")
             .map_err(|_| "Cannot open chat identity credential")?;
         match entry.get_secret() {
             Ok(bytes) => Self::from_signing_key(SigningKey::from_slice(&bytes)
                 .map_err(|_| "Invalid saved chat identity")?),
-            Err(crate::modules::secret_store::StoreError::NoEntry) => {
+            Err(crate::secret_store::StoreError::NoEntry) => {
                 let identity = Self::generate()?;
                 entry.set_secret(&identity.signing_key.to_bytes())
                     .map_err(|_| "Cannot save chat identity credential")?;

@@ -387,7 +387,7 @@ pub struct UserConfig {
     pub always_on_top: Option<bool>,
     /// 是否记住窗口位置，默认 false
     pub remember_window_position: Option<bool>,
-    /// 关闭窗口时最小化到系统托盘（而非退出程序），默认 false
+    /// 关闭窗口时最小化到系统托盘（而非退出程序）。缺省值见 `default_close_to_tray`。
     pub close_to_tray: Option<bool>,
     /// 启动后自动隐藏到系统托盘（后台运行），默认 false
     pub start_minimized: Option<bool>,
@@ -408,6 +408,11 @@ pub struct UserConfig {
     /// 屏幕录制保存目录；为空时使用用户 Videos/MCTier
     pub recording_directory: Option<String>,
     pub compliance_accepted: Option<bool>,
+}
+
+/// macOS 按系统惯例关闭主窗口时隐藏到菜单栏；其他平台保持关闭即退出。
+pub const fn default_close_to_tray() -> bool {
+    cfg!(target_os = "macos")
 }
 
 impl Default for UserConfig {
@@ -432,7 +437,7 @@ impl Default for UserConfig {
             private_signaling_server: Some("wss://mctier.pmhs.top/signaling".to_string()),
             always_on_top: Some(false),
             remember_window_position: Some(false),
-            close_to_tray: Some(false),
+            close_to_tray: Some(default_close_to_tray()),
             start_minimized: Some(false),
             custom_easytier_nodes: Some(Vec::new()),
             voice_volume: Some(1.0),
