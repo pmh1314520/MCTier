@@ -29,3 +29,21 @@ test('macOS build entrypoints resolve the isolated source root', () => {
 test('macOS frontend preparation does not overwrite Android resources', () => {
   assert.doesNotMatch(read('scripts/build-file-preview.mjs'), /MCTier-Android\/app\/src\/main\/assets/);
 });
+
+test('GitHub macOS builds use the isolated, case-correct project', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/build.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /\.\/MCTier-MacOS\/scripts\/build-easytier\.sh/);
+  assert.match(workflow, /working-directory: MCTier-MacOS[\s\S]*?run: npm ci/);
+  assert.match(workflow, /working-directory: MCTier-MacOS[\s\S]*?run: npm run tauri -- build/);
+  assert.match(workflow, /MCTier-MacOS\/src-tauri\/target\/\$\{\{ matrix\.target \}\}\/release\/bundle\/dmg/);
+  assert.doesNotMatch(workflow, /MCTier-macOS\/scripts\//);
+});
+
+test('macOS TCC permission strings are bundled for English and Simplified Chinese', () => {
+  const config = read('src-tauri/tauri.conf.json');
+  assert.match(config, /"en\.lproj\/InfoPlist\.strings"\s*:\s*"en\.lproj\/InfoPlist\.strings"/);
+  assert.match(config, /"zh-Hans\.lproj\/InfoPlist\.strings"\s*:\s*"zh-Hans\.lproj\/InfoPlist\.strings"/);
+  for (const locale of ['en', 'zh-Hans']) {
+    assert.equal(existsSync(new URL(`../src-tauri/${locale}.lproj/InfoPlist.strings`, import.meta.url)), true);
+  }
+});

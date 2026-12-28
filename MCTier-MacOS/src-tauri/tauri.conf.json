@@ -189,7 +189,9 @@
       "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
       "../licenses/*": "licenses/",
       "../shared/builtin-emoji/builtin-v3.pack.gz": "builtin-emoji/builtin-v3.pack.gz",
-      "resources/binaries/macos": "binaries/macos"
+      "resources/binaries/macos": "binaries/macos",
+      "en.lproj/InfoPlist.strings": "en.lproj/InfoPlist.strings",
+      "zh-Hans.lproj/InfoPlist.strings": "zh-Hans.lproj/InfoPlist.strings"
     },
     "copyright": "Copyright © 2024-2026 QingYun Studio_PengMingHang (MCTier Team)",
     "category": "Game",

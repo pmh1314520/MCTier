@@ -186,7 +186,7 @@ jobs:
             target: x86_64-apple-darwin
     # Intel runner 档期不稳定；缺档或失败不应让 Apple Silicon 的产物失败。
     continue-on-error: ${{ matrix.arch == 'x86_64' }}
-    # 不需要在 workflow 里设 MCTIER_MACOS_EASYTIER_*：这些只是 MCTier-macOS/scripts/build.sh
+    # 不需要在 workflow 里设 MCTIER_MACOS_EASYTIER_*：这些只是 MCTier-MacOS/scripts/build.sh
     # 自己的内部开关，而本 workflow 直接调 tauri（不走 build.sh）。MCTIER_NO_PAUSE 同理，
     # 它是 build-dmg.command 的交互暂停开关，CI 不调用那个入口。
     steps:
@@ -218,24 +218,25 @@ jobs:
       - name: Build pinned EasyTier macOS binaries
         # EasyTier 不从上游下载预编译产物，一律从固定 commit 源码构建，
         # 脚本内校验 commit、Mach-O 类型与 --version 后再原子安装。
-        run: ./MCTier-macOS/scripts/build-easytier.sh
+        run: ./MCTier-MacOS/scripts/build-easytier.sh
 
       - name: Verify EasyTier binaries are Mach-O
-        run: ./MCTier-macOS/scripts/fetch-binaries.sh
+        run: ./MCTier-MacOS/scripts/fetch-binaries.sh
 
       - name: Install frontend dependencies
+        working-directory: MCTier-MacOS
         run: npm ci
 
       - name: Build release DMG
         # 不调用 build.sh：它会把测试变成打包的阻断步骤，测试由 ci.yml 负责。
+        working-directory: MCTier-MacOS
         run: npm run tauri -- build --target ${{ matrix.target }} --bundles dmg --config src-tauri/tauri.macos.conf.json
 
       - name: Verify the DMG is non-empty
         run: |
           set -eu
           shopt -s nullglob
-          # workspace 化后产物在仓库根 target/，不再是 src-tauri/target。
-          files=(target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
+          files=(MCTier-MacOS/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
           ((${#files[@]} > 0)) || { echo '未生成 DMG'; exit 1; }
           for f in "${files[@]}"; do
             test -s "$f" || { echo "DMG 为空: $f"; exit 1; }
@@ -248,7 +249,7 @@ jobs:
           name: MCTier-macOS-${{ matrix.target }}
           if-no-files-found: error
           retention-days: 14
-          path: target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+          path: MCTier-MacOS/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
 
   android:
     name: Android arm64-v8a (APK)
