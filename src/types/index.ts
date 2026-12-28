@@ -47,6 +47,8 @@ export interface Player {
   name: string;
   /** 用户自定义头像数据（压缩后的 data URL） */
   avatarData?: string;
+  /** 信令服务端分配的本次连接标识；同地址重连时不复用旧探测。 */
+  sessionGeneration?: string;
   /** 虚拟IP */
   virtualIp?: string;
   /** 虚拟域名 */

@@ -28,7 +28,6 @@ import { prepareSignalingIdentity } from '../../services/signaling/signalingIden
 import { waitForLobbyEntry } from '../../services/lobby/lobbyEntry';
 import { useTranslation } from 'react-i18next';
 import { tl, getLanguage } from '../../i18n';
-import { isMacOSPlatform } from '../../utils/platform';
 import { isSafeServerNode, isSafeSignalingServer } from '../../security/trustBoundary';
 import './LobbyForm.css';
 
@@ -91,10 +90,6 @@ const ServerNodeSelect: React.FC<ServerNodeSelectProps> = ({
       window.removeEventListener('blur', closeOnWindowBlur);
     };
   }, [open]);
-
-  useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
 
   const openMenu = () => {
     if (disabled || options.length === 0) return;
@@ -474,7 +469,6 @@ export const LobbyForm: React.FC<LobbyFormProps> = ({ mode, onClose }) => {
     privateEasytierServer: DEFAULT_EASYTIER_SERVER,
     privateSignalingServer: 'wss://mctier.pmhs.top/signaling',
   });
-  // @ts-ignore - customNodes is used in useEffect to load custom nodes
   const [customNodes, setCustomNodes] = useState<CustomEasyTierNode[]>([]);
   const [serverNodes, setServerNodes] = useState(getServerNodes([]));
   const [temporaryServerNode, setTemporaryServerNode] = useState<string>();
@@ -583,42 +577,22 @@ export const LobbyForm: React.FC<LobbyFormProps> = ({ mode, onClose }) => {
   // 一键随机生成大厅名称和密码
   const handleRandomGenerate = async () => {
     const lobbyName = generateRandomLobbyName();
-    try {
-      const password = await protectLobbyPassword(generateRandomPassword());
-      form.setFieldsValue({ lobbyName, password });
-      message.success(tl('已随机生成大厅名称和密码', 'Random lobby name and password generated'));
-    } catch {
-      // 凭据库不可用时名称照常填入，密码明确提示改为手动输入，而不是整次点击静默无效。
-      form.setFieldsValue({ lobbyName });
-      message.error(
-        tl(
-          '已生成大厅名称；密码加密失败（系统凭据库不可用），请手动输入密码',
-          'Lobby name generated; sealing the password failed (credential store unavailable), please type it'
-        )
-      );
-    }
+    const password = await protectLobbyPassword(generateRandomPassword());
+
+    form.setFieldsValue({
+      lobbyName,
+      password,
+    });
+
+    message.success(tl('已随机生成大厅名称和密码', 'Random lobby name and password generated'));
   };
 
   const applyImportedLobby = async (
     invite: LobbyInvite & { playerName?: string; useDomain?: boolean }
   ) => {
-    // 最近大厅/收藏回填的密码本身就是本地信封，直接复用；只有邀请等明文
-    // 密码才需要封一次信。封密失败（系统凭据库不可用）不能打断整条回填：
-    // 名称、节点等照常填入，密码留空由用户手动输入。
-    let password = invite.password ?? '';
-    if (password && !isProtectedPassword(password)) {
-      try {
-        password = await protectLobbyPassword(password);
-      } catch {
-        message.error(
-          tl(
-            '无法加密保存该密码（系统凭据库不可用），请手动输入',
-            'Cannot seal the password (credential store unavailable); please type it manually'
-          )
-        );
-        password = '';
-      }
-    }
+    let password: string;
+    try { password = await protectLobbyPassword(invite.password); }
+    catch { message.error(tl('无法读取加密密码，请检查系统凭据库或重新获取邀请', 'Cannot read encrypted password. Check system credentials or request a new invite')); return; }
     const rawServerNode = invite.serverNode?.trim() || undefined;
     const legacyCustomSentinel = rawServerNode === 'custom';
     const serverNode = legacyCustomSentinel
@@ -1047,18 +1021,6 @@ export const LobbyForm: React.FC<LobbyFormProps> = ({ mode, onClose }) => {
 
       console.log('准备调用后端命令:', commandName);
       console.log('连接参数已通过前端校验');
-
-      // macOS 上 easytier-core 必须以 root 运行才能创建 utun，后端随即会弹出系统管理员
-      // 授权窗口。在发起入厅前提示，避免用户把它当成无关弹窗直接点“取消”。
-      if (isMacOSPlatform) {
-        message.info(
-          tl(
-            '正在连接大厅... macOS 会弹出管理员授权窗口，请输入登录密码以创建虚拟网卡',
-            'Connecting... macOS will ask for administrator authorization to create the virtual adapter. Enter your login password.'
-          ),
-          8
-        );
-      }
 
       // 调用后端命令
       const lobby = await invoke<Lobby>(commandName, {
@@ -1742,6 +1704,7 @@ export const LobbyForm: React.FC<LobbyFormProps> = ({ mode, onClose }) => {
                   }
                 >
                   <ServerNodeSelect
+                    key={loading ? 'busy' : 'ready'}
                     options={serverNodeOptions}
                     disabled={loading}
                     ariaLabel={tl('服务器节点', 'Server Node')}

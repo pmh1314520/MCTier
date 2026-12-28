@@ -28,3 +28,8 @@ resolver = "2"
 # 因此提到根。行为与原来一致（发布产物剥离符号表）。
 [profile.release]
 strip = true
+
+# Workspace 级 patch：子 crate 中的 [patch.crates-io] 会被 Cargo 忽略。
+# 使用仓库内经过校验的 sherpa-onnx-sys，避免发布构建回退到未审计的 registry 包。
+[patch.crates-io]
+sherpa-onnx-sys = { path = "vendor/sherpa-onnx-sys" }

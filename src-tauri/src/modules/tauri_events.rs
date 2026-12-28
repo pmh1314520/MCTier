@@ -129,7 +129,7 @@ pub const EVENT_APP_STATE_CHANGE: &str = "app-state-change";
 pub fn emit_player_joined(app_handle: &AppHandle, player: Player) -> Result<(), String> {
     let event = PlayerJoinedEvent {
         player: player.clone(),
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp: jiff::Timestamp::now().as_second(),
     };
 
     log::info!("推送玩家加入事件: {} ({})", player.name, player.id);
@@ -157,7 +157,7 @@ pub fn emit_player_left(
     let event = PlayerLeftEvent {
         player_id: player_id.clone(),
         player_name: player_name.clone(),
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp: jiff::Timestamp::now().as_second(),
     };
 
     log::info!("推送玩家离开事件: {} ({})", player_name, player_id);
@@ -210,7 +210,7 @@ pub fn emit_network_status_change(
 ) -> Result<(), String> {
     let event = NetworkStatusChangeEvent {
         status: status.clone(),
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp: jiff::Timestamp::now().as_second(),
     };
 
     log::info!("推送网络状态变化事件: {:?}", status);
@@ -241,7 +241,7 @@ pub fn emit_error(
         message: message.clone(),
         code,
         recoverable,
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp: jiff::Timestamp::now().as_second(),
     };
 
     log::error!("推送错误通知事件: {}", message);
@@ -272,7 +272,7 @@ pub fn emit_lobby_update(
         lobby_id,
         lobby_name: lobby_name.clone(),
         player_count,
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp: jiff::Timestamp::now().as_second(),
     };
 
     log::info!(
@@ -298,7 +298,7 @@ pub fn emit_lobby_update(
 pub fn emit_mic_status_change(app_handle: &AppHandle, enabled: bool) -> Result<(), String> {
     let event = MicStatusChangeEvent {
         enabled,
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp: jiff::Timestamp::now().as_second(),
     };
 
     log::info!(
@@ -323,7 +323,7 @@ pub fn emit_mic_status_change(app_handle: &AppHandle, enabled: bool) -> Result<(
 pub fn emit_app_state_change(app_handle: &AppHandle, state: String) -> Result<(), String> {
     let event = AppStateChangeEvent {
         state: state.clone(),
-        timestamp: chrono::Utc::now().timestamp(),
+        timestamp: jiff::Timestamp::now().as_second(),
     };
 
     log::info!("推送应用状态变化事件: {}", state);
@@ -399,12 +399,12 @@ pub fn emit_safe<T: Serialize + Clone>(app_handle: &AppHandle, event_name: &str,
 
 /// 获取当前时间戳（毫秒）
 pub fn get_timestamp_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
 }
 
 /// 获取当前时间戳（秒）
 pub fn get_timestamp() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 
 #[cfg(test)]

@@ -95,18 +95,6 @@ mod quark_webview_test;
 #[cfg(target_os = "linux")]
 pub mod linux_platform;
 
-// macOS 平台支撑（网卡检测 / LaunchAgent 自启动）
-#[cfg(target_os = "macos")]
-pub mod macos_platform;
-
-// macOS 应用菜单栏（关于 / 设置 / 编辑 / 窗口 / 帮助）。文案组装可在非 macOS
-// 上编译测试，真正装到 AppKit 的函数只在 macOS 生效。
-pub mod macos_menu;
-
-// macOS 防休眠断言（录制/通话期间阻止系统休眠，区别于 App Nap 豁免）。
-#[cfg(target_os = "macos")]
-pub mod macos_power;
-
 pub mod screen_recording;
 
 // 统一退出管线：所有「结束 MCTier」的入口都汇到这里（限时清理 + 硬截止兜底）。

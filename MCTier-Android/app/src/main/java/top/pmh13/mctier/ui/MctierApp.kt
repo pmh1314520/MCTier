@@ -116,9 +116,6 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.MilitaryTech
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -226,8 +223,11 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import org.webrtc.VideoTrack
 import top.pmh13.mctier.MctierRepository
 import top.pmh13.mctier.MctierUiState
@@ -518,7 +518,12 @@ private fun RemoteControlGate(state: MctierUiState, repository: MctierRepository
                     // 暂存请求并请求 MediaProjection 授权
                     if (repository.beginAcceptRemoteControl() != null) {
                         val mpm = ctx.getSystemService(android.content.Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
-                        projectionLauncher.launch(mpm.createScreenCaptureIntent())
+                        // Remote input targets the display, not a single app window. Keep the
+                        // normal system consent prompt; ordinary sharing still offers both modes.
+                        val intent = if (android.os.Build.VERSION.SDK_INT >= 34) {
+                            mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+                        } else mpm.createScreenCaptureIntent()
+                        projectionLauncher.launch(intent)
                     }
                 }) { Text(L("接受", "Accept"), color = GrassGreen, fontWeight = FontWeight.SemiBold) }
             },
@@ -531,8 +536,8 @@ private fun RemoteControlGate(state: MctierUiState, repository: MctierRepository
             text = {
                 Text(
                     L(
-                        "「${req.fromName}」请求远程控制你的手机。\n\n· 用途：接受后对方可实时看到你的屏幕画面，并对你的手机进行点击/滑动等操作，需开启无障碍权限与屏幕录制权限。\n· 你的控制权：控制期间顶部会显示横幅，你可随时点「停止」结束，或关闭无障碍/录屏权限立即终止。\n· 风险提示：请仅在你信任的人之间使用，避免在屏幕上展示银行、验证码、隐私等敏感信息。\n· 禁止用途：严禁用于偷窥、窃取信息、非法控制等行为，否则相关责任由控制方承担并可能触犯法律。\n\n确认要接受吗？",
-                        "\"${req.fromName}\" requests to remotely control your phone.\n\n- Purpose: they will see your screen in real time and can tap/swipe on your phone; accessibility and screen-capture permissions are required.\n- Your control: a banner stays on top during the session; tap \"Stop\" anytime, or revoke accessibility/capture permission to end it immediately.\n- Risk: use only with people you trust; avoid showing bank info, verification codes or private data on screen.\n- Prohibited: spying, stealing information or unauthorized control are strictly forbidden and may violate the law.\n\nAccept?",
+                        "「${req.fromName}」请求远程控制你的手机。\n\n· 用途：接受后对方可实时看到你的整个屏幕，并对你的手机进行点击/滑动等操作，需开启无障碍权限与屏幕录制权限。\n· 你的控制权：控制期间顶部会显示横幅，你可随时点「停止」结束，或关闭无障碍/录屏权限立即终止。\n· 风险提示：请仅在你信任的人之间使用，避免在屏幕上展示银行、验证码、隐私等敏感信息。\n· 禁止用途：严禁用于偷窥、窃取信息、非法控制等行为，否则相关责任由控制方承担并可能触犯法律。\n\n确认要接受吗？",
+                        "\"${req.fromName}\" requests to remotely control your phone.\n\n- Purpose: they will see your entire screen in real time and can tap/swipe on your phone; accessibility and screen-capture permissions are required.\n- Your control: a banner stays on top during the session; tap \"Stop\" anytime, or revoke accessibility/capture permission to end it immediately.\n- Risk: use only with people you trust; avoid showing bank info, verification codes or private data on screen.\n- Prohibited: spying, stealing information or unauthorized control are strictly forbidden and may violate the law.\n\nAccept?",
                     ),
                     color = TextPrimary.copy(alpha = 0.85f), fontSize = 13.sp, lineHeight = 19.sp,
                 )
@@ -568,192 +573,6 @@ private fun RemoteControlGate(state: MctierUiState, repository: MctierRepository
     val controllingPeer = state.remoteControllingPeer
     if (controllingPeer != null) {
         RemoteControlControllerView(repository, controllingPeer)
-    }
-}
-
-@Composable
-private fun RcToolBtn(icon: ImageVector, desc: String, active: Boolean = false, onClick: () -> Unit) {
-    Box(
-        Modifier.padding(horizontal = 3.dp).size(34.dp).clip(RoundedCornerShape(8.dp))
-            .background(if (active) GrassGreen.copy(alpha = 0.28f) else PanelHigh)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, desc, tint = if (active) GrassGreen else TextPrimary.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
-    }
-}
-
-@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-@Composable
-internal fun RemoteControlControllerView(repository: MctierRepository, peerName: String) {
-    val controller = repository.remoteControl
-    val ctx = LocalContext.current
-    var track by remember { mutableStateOf<VideoTrack?>(null) }
-    val boundTrack = remember(controller) { arrayOfNulls<VideoTrack>(1) }
-    var frameRendered by remember(controller) { mutableStateOf(false) }
-    var frameW by remember { mutableStateOf(0) }
-    var frameH by remember { mutableStateOf(0) }
-    var viewW by remember { mutableStateOf(1) }
-    var viewH by remember { mutableStateOf(1) }
-    var rightClick by remember { mutableStateOf(false) }
-    var showKeyboard by remember { mutableStateOf(false) }
-    var kbText by remember { mutableStateOf("") }
-    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-
-    DisposableEffect(controller) {
-        controller?.onControllerVideoTrack = { t -> mainHandler.post { track = t } }
-        onDispose { controller?.onControllerVideoTrack = null }
-    }
-
-    // 沉浸式全屏 + 根据对方屏幕宽高比自动选择横屏/竖屏，最大化利用屏幕
-    val activity = ctx as? android.app.Activity
-    DisposableEffect(activity) {
-        val original = activity?.requestedOrientation ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        val win = activity?.window
-        val insetsController = win?.let { androidx.core.view.WindowCompat.getInsetsController(it, it.decorView) }
-        insetsController?.let {
-            it.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            it.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        }
-        onDispose {
-            activity?.requestedOrientation = original
-            insetsController?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        }
-    }
-    // 对方屏幕为横向(宽>高)则本机横屏，否则竖屏；分辨率到达后再决定
-    LaunchedEffect(frameW, frameH) {
-        if (frameW > 0 && frameH > 0) {
-            activity?.requestedOrientation = if (frameW > frameH)
-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            else
-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-        }
-    }
-
-    fun sendRaw(json: String) {
-        repository.remoteControl?.sendInput(json)
-    }
-    fun sendEvent(kind: String, xPx: Float, yPx: Float) {
-        val fw = if (frameW > 0) frameW.toFloat() else viewW.toFloat()
-        val fh = if (frameH > 0) frameH.toFloat() else viewH.toFloat()
-        val scale = minOf(viewW / fw, viewH / fh)
-        val contentW = fw * scale
-        val contentH = fh * scale
-        val offX = (viewW - contentW) / 2f
-        val offY = (viewH - contentH) / 2f
-        val nx = ((xPx - offX) / contentW).coerceIn(0f, 1f)
-        val ny = ((yPx - offY) / contentH).coerceIn(0f, 1f)
-        // 右键模式：本次按下/抬起用 button=2（电脑→右键，手机→长按），抬起后自动复位
-        val btn = if (rightClick) 2 else 0
-        val json = "[{\"kind\":\"$kind\",\"button\":$btn,\"x\":$nx,\"y\":$ny}]"
-        sendRaw(json)
-        if (kind == "up" && rightClick) rightClick = false
-    }
-    fun jsonEscape(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "")
-
-    Box(Modifier.fillMaxSize().background(Color.Black).zIndex(50f)) {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(
-                Modifier.fillMaxWidth().background(Panel).padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Rounded.SettingsRemote, null, tint = GrassGreen, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(L("控制「$peerName」", "Controlling \"$peerName\""), color = TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                // 工具栏：键盘 / 右键 / 返回 / 主页 / 最近
-                RcToolBtn(Icons.Rounded.Edit, L("键盘", "Keyboard"), active = showKeyboard) { showKeyboard = !showKeyboard }
-                RcToolBtn(Icons.Rounded.Mouse, L("右键", "Right-click"), active = rightClick) { rightClick = !rightClick }
-                RcToolBtn(Icons.Rounded.Home, L("主页", "Home")) { sendRaw("[{\"kind\":\"key\",\"key\":\"home\"}]") }
-                RcToolBtn(Icons.Rounded.Apps, L("最近", "Recents")) { sendRaw("[{\"kind\":\"key\",\"key\":\"recents\"}]") }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    Modifier.clip(RoundedCornerShape(8.dp)).background(DangerRed)
-                        .clickable { repository.stopRemoteControl() }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) { Text(L("结束", "End"), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-            }
-            // 软键盘输入行：输入文本即时发送到被控端聚焦的输入框
-            if (showKeyboard) {
-                Row(
-                    Modifier.fillMaxWidth().background(PanelHigh).padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = kbText,
-                        onValueChange = { new ->
-                            // 追加的字符立即作为 text 发送；退格作为 backspace 键
-                            if (new.length > kbText.length) {
-                                val added = new.substring(kbText.length)
-                                sendRaw("[{\"kind\":\"text\",\"text\":\"${jsonEscape(added)}\"}]")
-                            } else if (new.length < kbText.length) {
-                                repeat(kbText.length - new.length) { sendRaw("[{\"kind\":\"keyup\",\"code\":8}]") }
-                            }
-                            kbText = new
-                        },
-                        placeholder = { Text(L("在此输入，实时发送到对方", "Type here, sent live"), fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        colors = fieldColors(),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    // 退格按钮：向被控端发送 Backspace，而不是提交/回车。
-                    RcToolBtn(Icons.AutoMirrored.Rounded.ArrowBack, L("退格", "Backspace")) {
-                        sendRaw("[{\"kind\":\"key\",\"key\":\"backspace\"}]")
-                    }
-                }
-            }
-            Box(
-                Modifier.fillMaxWidth().weight(1f).background(Color.Black)
-                    .onSizeChanged { viewW = it.width.coerceAtLeast(1); viewH = it.height.coerceAtLeast(1) }
-                    .pointerInteropFilter { ev ->
-                        when (ev.actionMasked) {
-                            android.view.MotionEvent.ACTION_DOWN -> sendEvent("down", ev.x, ev.y)
-                            android.view.MotionEvent.ACTION_MOVE -> sendEvent("move", ev.x, ev.y)
-                            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> sendEvent("up", ev.x, ev.y)
-                        }
-                        true
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (controller != null) {
-                    AndroidView(
-                        factory = { c ->
-                            SurfaceViewRenderer(c).apply {
-                                init(controller.eglBase.eglBaseContext, object : RendererCommon.RendererEvents {
-                                    override fun onFirstFrameRendered() { mainHandler.post { frameRendered = true } }
-                                    override fun onFrameResolutionChanged(w: Int, h: Int, rotation: Int) {
-                                        mainHandler.post {
-                                            if (rotation % 180 == 0) { frameW = w; frameH = h } else { frameW = h; frameH = w }
-                                        }
-                                    }
-                                })
-                                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-                                setEnableHardwareScaler(true)
-                            }
-                        },
-                        update = { view ->
-                            if (boundTrack[0] !== track) {
-                                boundTrack[0]?.let { it.removeSink(view) }
-                                boundTrack[0] = track
-                                track?.addSink(view)
-                            }
-                        },
-                        // The AndroidView owns the EGL renderer. A DisposableEffect
-                        // keyed by mutable renderer state can release the newly
-                        // created renderer during its first recomposition.
-                        onRelease = { view ->
-                            boundTrack[0]?.let { it.removeSink(view) }
-                            boundTrack[0] = null
-                            view.release()
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-                if (!frameRendered) {
-                    Text(L("等待对方接受并共享屏幕…", "Waiting for the other side to accept and share..."), color = TextPrimary.copy(alpha = 0.5f))
-                }
-            }
-        }
     }
 }
 
@@ -1441,33 +1260,15 @@ private fun LobbyScreen(state: MctierUiState, repository: MctierRepository) {
         GameHudOverlay.applyOpacity(repository.state.value.settings.hudOpacity)
         GameHudOverlay.scale = repository.state.value.settings.hudScale.coerceIn(0.6f, 1.8f)
         GameHudOverlay.show(ctx)
-        val latCache = java.util.concurrent.ConcurrentHashMap<String, Long>()
-        // 子协程：低频(每 4s)在 IO 线程探测延迟，写入缓存，避免阻塞说话状态的高频刷新
-        val probeJob = launch(kotlinx.coroutines.Dispatchers.IO) {
-            while (isActive) {
-                val st = repository.state.value
-                val selfId = st.playerId
-                st.players.filter { it.id != selfId }.forEach { p ->
-                    val ip = p.virtualIp
-                    val lat = if (ip.isNullOrBlank()) null else top.pmh13.mctier.ui.probeLatency(ip)
-                    if (lat != null) latCache[p.id] = lat else latCache.remove(p.id)
-                }
-                kotlinx.coroutines.delay(4000)
+        // Share the lobby's measurements instead of launching another probe loop.
+        while (isActive) {
+            val st = repository.state.value
+            val rows = st.players.filter { it.id != st.playerId }.map { p ->
+                val sample = st.qualityFor(p)
+                GameHudOverlay.HudRow(p.name, sample?.latencyMs?.toLong(), p.speaking, false, sample?.estimated == true)
             }
-        }
-        try {
-            // 主循环：高频(每 350ms)刷新说话/在线状态，绿点几乎即时跟随
-            while (hudOn) {
-                val st = repository.state.value
-                val selfId = st.playerId
-                val rows = st.players.filter { it.id != selfId }.map { p ->
-                    GameHudOverlay.HudRow(p.name, latCache[p.id], p.speaking, false)
-                }
-                GameHudOverlay.update(rows)
-                kotlinx.coroutines.delay(350)
-            }
-        } finally {
-            probeJob.cancel()
+            GameHudOverlay.update(rows)
+            kotlinx.coroutines.delay(350)
         }
     }
     // 退出大厅（本组件离开组合）时自动关闭 HUD 浮层，并置为关闭状态
@@ -2249,6 +2050,8 @@ private fun LobbyDynamicConfigView(state: MctierUiState, repository: MctierRepos
                     SwitchRow(L("延迟优先", "Latency first"), cfg.latencyFirst) { cfg = cfg.copy(latencyFirst = it) }
                     SwitchRow(L("多线程", "Multi-thread"), cfg.multiThread) { cfg = cfg.copy(multiThread = it) }
                     SwitchRow(L("启用 smoltcp 用户态协议栈", "Enable smoltcp stack"), cfg.useSmoltcp) { cfg = cfg.copy(useSmoltcp = it) }
+                    SwitchRow(L("UDP 前向纠错（需双方支持，增加流量）", "UDP FEC (both peers required, uses more data)"), cfg.enableUdpFec) { cfg = cfg.copy(enableUdpFec = it) }
+                    SwitchRow(L("允许 UPnP 端口映射（仅可信网络）", "Allow UPnP port mapping (trusted networks only)"), cfg.allowUpnp) { cfg = cfg.copy(allowUpnp = it) }
                     SwitchRow(L("启用 KCP 代理", "Enable KCP proxy"), cfg.enableKcpProxy) { cfg = cfg.copy(enableKcpProxy = it) }
                     SwitchRow(L("启用 QUIC 代理", "Enable QUIC proxy"), cfg.enableQuicProxy) { cfg = cfg.copy(enableQuicProxy = it) }
                     SwitchRow(L("禁用 P2P(仅走中继)", "Disable P2P (relay only)"), cfg.disableP2p) { cfg = cfg.copy(disableP2p = it) }
@@ -2270,6 +2073,7 @@ private fun LobbyDynamicConfigView(state: MctierUiState, repository: MctierRepos
                                 val d = UserSettings()
                                 cfg = cfg.copy(
                                     mtu = d.mtu, latencyFirst = d.latencyFirst, multiThread = d.multiThread,
+                                    enableUdpFec = d.enableUdpFec, allowUpnp = d.allowUpnp,
                                     useSmoltcp = d.useSmoltcp, enableKcpProxy = d.enableKcpProxy, enableQuicProxy = d.enableQuicProxy,
                                     disableP2p = d.disableP2p, disableUdpHolePunching = d.disableUdpHolePunching,
                                     relayAllPeerRpc = d.relayAllPeerRpc, privateMode = d.privateMode, enableAsExitNode = d.enableAsExitNode,
@@ -2285,6 +2089,7 @@ private fun LobbyDynamicConfigView(state: MctierUiState, repository: MctierRepos
                                 repository.updateSettings(repository.state.value.settings.copy(
                                     lobbyUseGlobalConfig = useGlobal,
                                     mtu = cfg.mtu, latencyFirst = cfg.latencyFirst, multiThread = cfg.multiThread,
+                                    enableUdpFec = cfg.enableUdpFec, allowUpnp = cfg.allowUpnp,
                                     useSmoltcp = cfg.useSmoltcp, enableKcpProxy = cfg.enableKcpProxy, enableQuicProxy = cfg.enableQuicProxy,
                                     disableP2p = cfg.disableP2p, disableUdpHolePunching = cfg.disableUdpHolePunching,
                                     relayAllPeerRpc = cfg.relayAllPeerRpc, privateMode = cfg.privateMode, enableAsExitNode = cfg.enableAsExitNode,
@@ -2453,7 +2258,7 @@ private fun PlayersTab(state: MctierUiState, repository: MctierRepository) {
                         )
                         // 连接模式（在头像下方显示，节省横向空间）
                         if (!isMe) {
-                            val conn = state.playerConnTypes[player.id]
+                            val conn = state.qualityFor(player)?.connectionType
                             if (!conn.isNullOrBlank()) {
                                 Spacer(Modifier.height(3.dp))
                                 val (ct, cc) = if (conn == "p2p") "P2P" to GrassGreen else L("中继", "Relay") to Color(0xFFFA8C16)
@@ -2489,12 +2294,12 @@ private fun PlayersTab(state: MctierUiState, repository: MctierRepository) {
                                 },
                             )
                             if (!isMe) {
-                                val lat = state.playerLatencies[player.id]
-                                val loss = state.playerLossRates[player.id]
-                                // 优先显示延迟（探测到有效延迟即说明可达）；仅当延迟超时且有丢包时才显示丢包
-                                if (lat != null && lat >= 0) {
+                                val sample = state.qualityFor(player)
+                                val lat = sample?.latencyMs
+                                if (lat != null) {
                                     Spacer(Modifier.width(8.dp))
                                     val (latText, latColor) = when {
+                                        sample.estimated -> "≈${lat}ms" to TextPrimary.copy(alpha = 0.7f)
                                         lat < 100 -> "${lat}ms" to GrassGreen
                                         lat < 250 -> "${lat}ms" to Color(0xFFFFD24A)
                                         else -> "${lat}ms" to Color(0xFFFA8C16)
@@ -2502,12 +2307,7 @@ private fun PlayersTab(state: MctierUiState, repository: MctierRepository) {
                                     Box(Modifier.clip(RoundedCornerShape(6.dp)).background(latColor.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
                                         Text(latText, fontSize = 10.sp, color = latColor)
                                     }
-                                } else if (loss != null && loss in 1..99) {
-                                    Spacer(Modifier.width(8.dp))
-                                    Box(Modifier.clip(RoundedCornerShape(6.dp)).background(DangerRed.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
-                                        Text(L("丢包${loss}%", "Loss ${loss}%"), fontSize = 10.sp, color = DangerRed)
-                                    }
-                                } else if (lat != null) {
+                                } else if (sample?.timedOut == true) {
                                     Spacer(Modifier.width(8.dp))
                                     Box(Modifier.clip(RoundedCornerShape(6.dp)).background(DangerRed.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp)) {
                                         Text(L("超时", "Timeout"), fontSize = 10.sp, color = DangerRed)
@@ -4609,7 +4409,7 @@ private fun ScreenTab(state: MctierUiState, repository: MctierRepository) {
                         { "$it FPS" }) { quality = quality.copy(frameRate = it) }
                     ScreenQualityChoice(L("码率上限", "Bitrate limit"), quality.bitrateMbps, ScreenShareQuality.bitrates,
                         { if (it == 0) L("自动推荐", "Recommended") else "$it Mbps" }) { quality = quality.copy(bitrateMbps = it) }
-                    Text(L("当前码率上限 ${quality.maxBitrate() / 1_000_000} Mbps。低配或低带宽建议 720p/30 FPS。实际画质和帧率受屏幕、编码器与网络限制，不会放大原画面。", "Bitrate limit: ${quality.maxBitrate() / 1_000_000} Mbps. Use 720p/30 FPS on slower devices or networks. Actual quality depends on the display, encoder and network; the source is never upscaled."),
+                    Text(L("保存的画质也用于本机被远程控制时的画面。当前码率上限 ${quality.maxBitrate() / 1_000_000} Mbps。低配或低带宽建议 720p/30 FPS。实际画质和帧率受屏幕、编码器与网络限制，不会放大原画面。", "Saved settings also apply when sharing this screen for remote control. Bitrate limit: ${quality.maxBitrate() / 1_000_000} Mbps. Use 720p/30 FPS on slower devices or networks. Actual quality depends on the display, encoder and network; the source is never upscaled."),
                         fontSize = 12.sp, color = TextPrimary.copy(alpha = 0.65f))
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -4669,22 +4469,16 @@ private fun ScreenTab(state: MctierUiState, repository: MctierRepository) {
 private fun ScreenViewer(state: MctierUiState, repository: MctierRepository, shareId: String) {
     val controller = repository.screenController
     val share = state.screenShares.firstOrNull { it.id == shareId }
-    var remoteTrack by remember(shareId) { mutableStateOf<VideoTrack?>(null) }
-    var frameRendered by remember(shareId) { mutableStateOf(false) }
-    var fullscreen by remember { mutableStateOf(false) }
-    var shareFrameW by remember(shareId) { mutableStateOf(0) }
-    var shareFrameH by remember(shareId) { mutableStateOf(0) }
-    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-
-    // 统一通过回调接收远端轨道，供内嵌与全屏渲染器共同使用
+    var remoteTrack by remember(shareId, controller) { mutableStateOf<VideoTrack?>(null) }
+    var fullscreen by remember(shareId) { mutableStateOf(false) }
+    var frame by remember(shareId, remoteTrack) { mutableStateOf<ScreenSize?>(null) }
     DisposableEffect(shareId, controller) {
-        controller?.onRemoteVideoTrack = { track ->
-            mainHandler.post {
-                remoteTrack = track
-                if (track == null) frameRendered = false
-            }
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        controller?.onRemoteVideoTrack = { track -> handler.post { remoteTrack = track } }
+        onDispose {
+            controller?.onRemoteVideoTrack = null
+            handler.removeCallbacksAndMessages(null)
         }
-        onDispose { repository.screenController?.onRemoteVideoTrack = null }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -4692,24 +4486,20 @@ private fun ScreenViewer(state: MctierUiState, repository: MctierRepository, sha
             CircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, L("停止观看", "Stop watching")) { repository.stopViewingScreen() }
             Spacer(Modifier.width(10.dp))
             Text(L("正在观看 ${share?.playerName ?: ""} 的屏幕", "Watching ${share?.playerName ?: ""}'s screen"), color = TextPrimary, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            CircleIconButton(Icons.Rounded.Fullscreen, L("横屏全屏", "Landscape fullscreen")) { fullscreen = true }
+            CircleIconButton(Icons.Rounded.Fullscreen, L("全屏", "Fullscreen")) { fullscreen = true }
         }
         Spacer(Modifier.height(12.dp))
         if (controller == null) {
             Text(L("屏幕共享未就绪", "Screen share not ready"), color = DangerRed)
         } else {
             Box(
-                Modifier.fillMaxWidth().heightIn(min = 220.dp).clip(RoundedCornerShape(14.dp)).background(Color.Black),
+                Modifier.fillMaxWidth().weight(1f).background(Color.Black),
                 contentAlignment = Alignment.Center,
             ) {
-                ScreenRenderSurface(
-                    controller = controller,
-                    track = remoteTrack,
-                    onFirstFrame = { frameRendered = true },
-                    onFrameSize = { w, h -> shareFrameW = w; shareFrameH = h },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 460.dp),
+                if (!fullscreen) ScreenRenderSurface(
+                    controller.eglBase, remoteTrack, { frame = it }, Modifier.fillMaxSize(),
                 )
-                if (!frameRendered) {
+                if (frame == null) {
                     // 采集“单个应用”时，被采集的应用退到后台后系统就不再投帧（Android 14+ 的
                     // 部分屏幕采集语义）。看本地预览必然要切回 MCTier，也就必然让那个应用退到
                     // 后台，于是预览永远停在“等待画面”。这不是故障，但只显示“等待画面…”
@@ -4748,7 +4538,7 @@ private fun ScreenViewer(state: MctierUiState, repository: MctierRepository, sha
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Text(L("提示：点右上角全屏按钮可横屏放大查看，看电脑画面更清晰", "Tip: tap fullscreen at the top right for a clearer landscape view"), fontSize = 11.sp, color = TextPrimary.copy(alpha = 0.45f))
+            Text(L("全屏会跟随画面方向，长宽比不同时保留黑边。", "Fullscreen follows the source orientation and keeps the entire image visible."), fontSize = 11.sp, color = TextPrimary.copy(alpha = 0.45f))
             Spacer(Modifier.height(10.dp))
             Button(
                 onClick = { repository.stopViewingScreen() },
@@ -4760,97 +4550,16 @@ private fun ScreenViewer(state: MctierUiState, repository: MctierRepository, sha
     }
 
     if (fullscreen && controller != null) {
-        val context = LocalContext.current
-        val activity = context as? android.app.Activity
-        // 进入全屏时强制横屏 + 隐藏系统状态栏/导航栏，退出时恢复
-        DisposableEffect(Unit) {
-            val original = activity?.requestedOrientation ?: android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            // 根据对方屏幕宽高比自动选择横屏/竖屏，画面铺满更完整
-            activity?.requestedOrientation = if (shareFrameW > 0 && shareFrameH in 1 until shareFrameW)
-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            else
-                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            val win = activity?.window
-            val insetsController = win?.let { androidx.core.view.WindowCompat.getInsetsController(it, it.decorView) }
-            insetsController?.let {
-                it.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                it.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            }
-            onDispose {
-                activity?.requestedOrientation = original
-                insetsController?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            }
-        }
         Dialog(
             onDismissRequest = { fullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
+            properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false),
         ) {
-            Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                ScreenRenderSurface(
-                    controller = controller,
-                    track = remoteTrack,
-                    onFirstFrame = {},
-                    modifier = Modifier.fillMaxSize(),
-                )
-                CircleIconButton(
-                    Icons.Rounded.FullscreenExit,
-                    L("退出全屏", "Exit fullscreen"),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(16.dp),
-                ) { fullscreen = false }
-            }
-        }
-    }
-}
-
-/** 屏幕渲染表面：创建 SurfaceViewRenderer，监听首帧，并把远端轨道作为 sink 接入 */
-@Composable
-private fun ScreenRenderSurface(
-    controller: top.pmh13.mctier.network.ScreenShareController,
-    track: VideoTrack?,
-    onFirstFrame: () -> Unit,
-    onFrameSize: (Int, Int) -> Unit = { _, _ -> },
-    modifier: Modifier = Modifier,
-) {
-    val rendererRef = remember { arrayOfNulls<SurfaceViewRenderer>(1) }
-    AndroidView(
-        factory = { ctx ->
-            SurfaceViewRenderer(ctx).apply {
-                init(controller.eglBase.eglBaseContext, object : RendererCommon.RendererEvents {
-                    override fun onFirstFrameRendered() {
-                        android.os.Handler(android.os.Looper.getMainLooper()).post { onFirstFrame() }
-                    }
-                    override fun onFrameResolutionChanged(p0: Int, p1: Int, p2: Int) {
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            if (p2 % 180 == 0) onFrameSize(p0, p1) else onFrameSize(p1, p0)
-                        }
-                    }
-                })
-                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-                setEnableHardwareScaler(true)
-                rendererRef[0] = this
-                track?.let { runCatching { it.addSink(this) } }
-            }
-        },
-        update = { view ->
-            // 轨道到达/变化时接入 sink
-            track?.let { runCatching { it.addSink(view) } }
-        },
-        modifier = modifier,
-    )
-    DisposableEffect(track) {
-        onDispose {
-            rendererRef[0]?.let { r -> track?.let { runCatching { it.removeSink(r) } } }
-        }
-    }
-    // SurfaceViewRenderer owns an EGL/GL thread. Removing the video sink is
-    // not enough when the dialog/page leaves composition; release the renderer
-    // itself so its periodic EglRenderer stats loop cannot outlive the view.
-    DisposableEffect(Unit) {
-        onDispose {
-            rendererRef[0]?.let { renderer ->
-                track?.let { videoTrack -> runCatching { videoTrack.removeSink(renderer) } }
-                runCatching { renderer.release() }
-                rendererRef[0] = null
+            ImmersiveScreen(frame, (LocalView.current.parent as? DialogWindowProvider)?.window)
+            Box(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                ScreenRenderSurface(controller.eglBase, remoteTrack, { frame = it }, Modifier.fillMaxSize())
+                Box(Modifier.matchParentSize().padding(8.dp)) {
+                    ScreenBubble(Icons.Rounded.FullscreenExit, L("退出全屏", "Exit fullscreen"), onClick = { fullscreen = false })
+                }
             }
         }
     }
@@ -5169,6 +4878,8 @@ private fun SettingsPanel(state: MctierUiState, repository: MctierRepository) {
             Spacer(Modifier.height(4.dp))
             SwitchRow(L("多线程", "Multi-thread"), settings.multiThread) { onChange(settings.copy(multiThread = it)) }
             SwitchRow(L("启用 smoltcp 用户态协议栈", "Enable smoltcp stack"), settings.useSmoltcp) { onChange(settings.copy(useSmoltcp = it)) }
+            SwitchRow(L("UDP 前向纠错（需双方支持，增加流量）", "UDP FEC (both peers required, uses more data)"), settings.enableUdpFec) { onChange(settings.copy(enableUdpFec = it)) }
+            SwitchRow(L("允许 UPnP 端口映射（仅可信网络）", "Allow UPnP port mapping (trusted networks only)"), settings.allowUpnp) { onChange(settings.copy(allowUpnp = it)) }
             SwitchRow(L("启用 KCP 代理", "Enable KCP proxy"), settings.enableKcpProxy) { onChange(settings.copy(enableKcpProxy = it)) }
             SwitchRow(L("启用 QUIC 代理", "Enable QUIC proxy"), settings.enableQuicProxy) { onChange(settings.copy(enableQuicProxy = it)) }
             SwitchRow(L("启用 Zstd 压缩", "Enable Zstd compression"), settings.compressionZstd) { onChange(settings.copy(compressionZstd = it)) }
@@ -6252,11 +5963,6 @@ private enum class LicenseDoc(
     Lgpl("LICENSE-LGPL-3.0.txt", "LGPL-3.0 许可证全文", "LGPL-3.0 License Text"),
     Gpl("LICENSE-GPL-3.0.txt", "GPL-3.0 许可证全文", "GPL-3.0 License Text"),
     McTier("LICENSE.txt", "MCTier 自有代码许可证", "MCTier Own-Code License"),
-    EasyTierPatch(
-        "easytier-2.6.0-mctier-android.patch",
-        "EasyTier 修改补丁（Android）",
-        "EasyTier Modification Patch (Android)",
-    ),
 }
 
 /** 读取 assets 中的文本；失败时返回提示而不是抛出，避免"关于"页因读文件崩溃。 */
@@ -6326,12 +6032,12 @@ private fun AboutScreen(onBack: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         L(
-                            "· EasyTier —— LGPL-3.0（Android 端使用了修改版，修改补丁随仓库提供）\n" +
+                            "· EasyTier —— LGPL-3.0（v2.7.2，包含 UDP 代理重连补丁）\n" +
                                 "· WebRTC —— BSD-3-Clause\n" +
                                 "· LocalVQE —— Apache-2.0；内嵌 GGML —— MIT\n" +
                                 "· GTCRN 模型权重 —— 训练数据含 CC BY 4.0 素材\n" +
                                 "· sherpa-onnx / Zipformer —— 本地语音识别，模型许可见完整声明\n· ZXing —— 二维码；AndroidX WorkManager —— 后台任务\n· OkHttp、NanoHTTPD、AndroidX、Kotlin 等依赖见完整声明",
-                            "· EasyTier — LGPL-3.0 (Android uses a modified build; the patch ships with the repository)\n" +
+                            "· EasyTier — LGPL-3.0 (v2.7.2 with the UDP proxy reconnect patch)\n" +
                                 "· WebRTC — BSD-3-Clause\n" +
                                 "· LocalVQE — Apache-2.0; bundled GGML — MIT\n" +
                                 "· GTCRN model weights — training data includes CC BY 4.0 material\n" +
@@ -6386,7 +6092,7 @@ private fun AboutScreen(onBack: () -> Unit) {
         }
     }
     licenseAsset?.let { doc ->
-        // 大文件（GPL-3.0 约 35KB、补丁约 37KB）在 IO 线程读取，避免阻塞主线程。
+        // 大文件（GPL-3.0 约 35KB）在 IO 线程读取，避免阻塞主线程。
         val content by produceState<String?>(initialValue = null, doc) {
             value = withContext(Dispatchers.IO) { readLicenseAsset(ctx, doc.assetName) }
         }

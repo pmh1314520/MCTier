@@ -60,7 +60,7 @@ const WINDOWS_RESERVED_NAMES = new Set([
 function safeDownloadFileName(fileName: string): string {
   const basename = fileName.replace(/\\/g, '/').split('/').pop()?.trim() ?? '';
   let safe = basename
-    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_')
+    .replace(/[<>:"/\\|?*]|[^\x20-\x7e\x80-\uffff]/g, '_')
     .replace(/[. ]+$/g, '');
   if (!safe || safe === '.' || safe === '..') {
     throw new Error(tl('文件名无效', 'Invalid file name'));

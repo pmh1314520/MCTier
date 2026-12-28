@@ -1,6 +1,3 @@
-// Only the Windows branches use `windows_system_command` from shared; other
-// platforms open logs via the default handler and reference nothing here.
-#[cfg(target_os = "windows")]
 use super::shared::*;
 use crate::modules::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
@@ -92,9 +89,6 @@ fn open_log_file_impl() -> AppResult<()> {
             .map_err(|error| AppError::ProcessError(format!("打开日志文件失败: {error}")))
     }
 }
-
-#[cfg(not(target_os = "windows"))]
-use super::shared::unix_system_command;
 
 /// 打开日志文件所在的文件夹
 ///

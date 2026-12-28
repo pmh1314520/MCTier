@@ -28,6 +28,10 @@ pub struct CaptureInfo {
     pub source: Source,
     pub remote: bool,
 }
+#[cfg(any(windows, test))]
+#[path = "../../../shared/screen_delta.rs"]
+mod screen_delta;
+
 type FrameReply = tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>;
 struct Session {
     recording: bool,
@@ -97,11 +101,11 @@ fn output_size(width: u32, height: u32, resolution: u32) -> (u32, u32) {
 #[tauri::command]
 pub async fn native_capture_sources(window: WebviewWindow) -> Result<Vec<Source>, String> {
     authorize(&window)?;
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     return tokio::task::spawn_blocking(platform::sources)
         .await
         .map_err(|e| e.to_string())?;
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     Err("原生屏幕共享需要 Windows 10 1903 或更高版本".into())
 }
 
@@ -116,7 +120,7 @@ pub async fn native_capture_start(
 ) -> Result<CaptureInfo, String> {
     authorize(&window)?;
     validate_quality(resolution, frame_rate)?;
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     {
         let source = platform::sources()?
             .into_iter()
@@ -149,8 +153,6 @@ pub async fn native_capture_start(
                 },
             );
         }
-        #[cfg(target_os = "macos")]
-        update_background_activity();
         let worker_info = info.clone();
         let spawn = std::thread::Builder::new()
             .name("native-screen-capture".into())
@@ -159,6 +161,7 @@ pub async fn native_capture_start(
                     &worker_info.source,
                     resolution,
                     frame_rate,
+                    !recording.unwrap_or(false),
                     &stop,
                     receive,
                     ready_tx,
@@ -170,16 +173,12 @@ pub async fn native_capture_start(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&worker_info.id);
-                #[cfg(target_os = "macos")]
-                update_background_activity();
             });
         if let Err(error) = spawn {
             sessions()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&info.id);
-            #[cfg(target_os = "macos")]
-            update_background_activity();
             return Err(error.to_string());
         }
         match tokio::time::timeout(Duration::from_secs(12), ready_rx).await {
@@ -193,9 +192,9 @@ pub async fn native_capture_start(
             }
         }
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     {
-        let _ = (source_id, remote, recording);
+        let _ = (source_id, remote);
         Err("当前平台不支持此原生采集后端".into())
     }
 }
@@ -234,15 +233,11 @@ fn stop_id(id: &str) {
     {
         session.stop.store(true, Ordering::Release);
     }
-    #[cfg(target_os = "macos")]
-    update_background_activity();
 }
 pub fn stop_all() {
     for (_, session) in sessions().lock().unwrap_or_else(|e| e.into_inner()).drain() {
         session.stop.store(true, Ordering::Release);
     }
-    #[cfg(target_os = "macos")]
-    update_background_activity();
 }
 pub fn remote_capture_active() -> bool {
     sessions()
@@ -253,10 +248,6 @@ pub fn remote_capture_active() -> bool {
 }
 #[cfg(windows)]
 #[path = "native_capture/windows.rs"]
-mod platform;
-
-#[cfg(target_os = "macos")]
-#[path = "native_capture/macos.rs"]
 mod platform;
 
 #[cfg(test)]

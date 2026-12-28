@@ -23,10 +23,21 @@ fi
 # 运行期依赖：polkit（pkexec 授权）、libcap2-bin（setcap/getcap）、PipeWire 的 PulseAudio 兼容层。
 BUILD_PACKAGES=(
   build-essential
+  git
+  cmake
+  libclang-dev
+  libpcap-dev
+  protobuf-compiler
+  libprotobuf-dev
+  mold
   curl
   wget
   file
   unzip
+  tar
+  bzip2
+  libdbus-1-dev
+  libwebkit2gtk-4.1-dev
   pkg-config
   libssl-dev
   libgtk-3-dev
@@ -48,19 +59,6 @@ RUNTIME_PACKAGES=(
   xdg-utils
 )
 
-# WebKitGTK 的包名随发行版版本变化：新版是 4.1（libsoup3），旧版是 4.0（libsoup2）。
-# Tauri 2 默认对应 4.1，两者都探测一遍，取存在的那个。
-pick_webkit() {
-  local candidate
-  for candidate in libwebkit2gtk-4.1-dev libwebkit2gtk-4.0-dev; do
-    if apt-cache show "$candidate" >/dev/null 2>&1; then
-      printf '%s' "$candidate"
-      return 0
-    fi
-  done
-  return 1
-}
-
 pick_appindicator() {
   local candidate
   for candidate in libayatana-appindicator3-dev libappindicator3-dev; do
@@ -75,9 +73,6 @@ pick_appindicator() {
 log "正在刷新软件包索引 ..."
 $SUDO apt-get update
 
-WEBKIT_PKG="$(pick_webkit)" || fail "找不到 libwebkit2gtk-4.1-dev 或 libwebkit2gtk-4.0-dev，请检查软件源是否完整"
-log "WebKitGTK 开发包: ${WEBKIT_PKG}"
-
 APPINDICATOR_PKG="$(pick_appindicator)" \
   || { log "警告: 找不到 appindicator 开发包，托盘图标可能不可用"; APPINDICATOR_PKG=""; }
 
@@ -86,14 +81,13 @@ log "正在安装依赖 ..."
 $SUDO apt-get install -y \
   "${BUILD_PACKAGES[@]}" \
   "${RUNTIME_PACKAGES[@]}" \
-  "${WEBKIT_PKG}" \
   ${APPINDICATOR_PKG}
 
 log ""
 log "系统依赖安装完成。"
 log ""
 
-# Rust / Node 不用 apt 装：apt 里的版本通常过旧（Tauri 2 需要 rustc 1.77+、Node 20+）。
+# Rust / Node 不用 apt 装：apt 里的版本通常过旧（建议采用最新 Rust stable 和 Node 22）。
 # 这里只做检测和提示，不擅自往用户系统里装工具链。
 missing=0
 if command -v cargo >/dev/null 2>&1; then

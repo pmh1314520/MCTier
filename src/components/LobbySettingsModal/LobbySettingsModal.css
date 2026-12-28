@@ -1,15 +1,3 @@
-@media (min-width: 760px) {
-  :root[data-platform='macos'] .lobby-settings-modal {
-    width: min(720px, calc(100vw - 48px)) !important;
-    max-width: calc(100vw - 48px);
-  }
-
-  :root[data-platform='macos'] .lobby-settings-modal .ant-modal-body {
-    max-height: min(640px, calc(100dvh - 160px));
-    overflow-y: auto;
-  }
-}
-
 .lobby-settings-modal .ant-modal-content {
   background: linear-gradient(135deg, rgba(30, 30, 40, 0.98) 0%, rgba(20, 20, 30, 0.98) 100%);
   border-radius: 16px;

@@ -26,7 +26,8 @@ export function normalizeScreenQuality(
 
 export function screenBitrate(quality: ScreenShareQuality): number {
   const q = normalizeScreenQuality(quality);
-  const base = ({ 720: 2, 1080: 4, 1440: 8, 2160: 16 } as Record<number, number>)[q.resolution];
+  // Ceiling, not a target: leave headroom for detailed scrolling and scene changes.
+  const base = ({ 720: 4, 1080: 8, 1440: 16, 2160: 32 } as Record<number, number>)[q.resolution];
   return (q.bitrateMbps || Math.min(64, (base * q.frameRate) / 30)) * 1_000_000;
 }
 

@@ -21,7 +21,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,8 +33,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import top.pmh13.mctier.MctierUiState
 
 private data class GamePreset(val zh: String, val en: String, val port: Int)
@@ -133,53 +130,20 @@ fun GameQuickConnectDialog(state: MctierUiState, onDismiss: () -> Unit) {
     )
 }
 
-private data class DiagRow(val name: String, val latency: Long?, val loss: Int)
+private data class DiagRow(val id: String, val name: String, val latency: Int?, val loss: Int?, val timedOut: Boolean, val hasIp: Boolean, val estimated: Boolean)
 
-/** 探测到某虚拟IP的延迟（连 14540 聊天端口估算 RTT），返回毫秒；null=不可达 */
-internal suspend fun probeLatency(ip: String): Long? = withContext(Dispatchers.IO) {
-    var ok = 0L
-    var got = false
-    runCatching {
-        val start = System.currentTimeMillis()
-        java.net.Socket().use { s ->
-            s.connect(java.net.InetSocketAddress(ip, 14540), 800)
-        }
-        ok = System.currentTimeMillis() - start
-        got = true
-    }.onFailure {
-        // 连接被拒绝也说明主机可达
-        if (it is java.net.ConnectException && (it.message?.contains("refused", true) == true)) {
-            got = true; ok = 1
-        }
-    }
-    if (got) ok else null
-}
-
-/** 连接诊断：探测每位成员延迟/可达性，给出评分与优化建议 */
+/** Share the lobby/HUD samples instead of running a separate, TCP-only test. */
 @Composable
 fun ConnectionDiagnosticDialog(state: MctierUiState, onDismiss: () -> Unit) {
-    var rows by remember { mutableStateOf<List<DiagRow>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    val others = state.players.filter { it.id != state.playerId && !it.virtualIp.isNullOrBlank() }
-
-    LaunchedEffect(Unit) {
-        loading = true
-        val result = others.map { p ->
-            val ip = p.virtualIp!!
-            // 探测两次取可达样本均值
-            val samples = listOf(probeLatency(ip), probeLatency(ip)).filterNotNull()
-            val lat = if (samples.isEmpty()) null else samples.sum() / samples.size
-            val loss = ((2 - samples.size) * 100) / 2
-            DiagRow(p.name, lat, loss)
-        }
-        rows = result
-        loading = false
+    val result = state.players.filter { it.id != state.playerId }.map { p ->
+        val sample = state.qualityFor(p)
+        DiagRow(p.id, p.name, sample?.latencyMs, sample?.tcpFailurePercent, sample?.timedOut == true, !p.virtualIp.isNullOrBlank(), sample?.estimated == true)
     }
-
-    val reachable = rows.filter { it.latency != null }
-    val offline = rows.size - reachable.size
-    val avg = if (reachable.isEmpty()) null else reachable.sumOf { it.latency ?: 0 } / reachable.size
-    val maxLoss = rows.maxOfOrNull { it.loss } ?: 0
+    val measured = result.filter { !it.estimated && (it.latency != null || it.timedOut) }
+    val reachable = measured.mapNotNull { it.latency }
+    val offline = measured.count { it.timedOut }
+    val avg = reachable.takeIf { it.isNotEmpty() }?.average()?.toInt()
+    val maxLoss = measured.filterNot { it.timedOut }.mapNotNull { it.loss }.maxOrNull() ?: 0
     var score = 100
     if (avg != null) { if (avg > 200) score -= 30 else if (avg > 100) score -= 15 }
     score -= offline * 25
@@ -187,11 +151,12 @@ fun ConnectionDiagnosticDialog(state: MctierUiState, onDismiss: () -> Unit) {
     score = score.coerceIn(0, 100)
 
     val suggestions = buildList {
-        if (rows.isNotEmpty()) {
+        if (result.any { it.estimated }) add(L("≈ 为路径估算值，不计入平均延迟或评分。", "≈ marks a path estimate, excluded from the average and score."))
+        if (measured.isNotEmpty()) {
             if (avg != null && avg > 150) add(L("平均延迟偏高，可尝试更换更近的节点或开启「延迟优先」。", "High average latency. Try a closer node or enable Latency First."))
-            if (maxLoss >= 50) add(L("存在明显丢包，建议检查 WiFi 信号或改用更稳定的网络。", "Noticeable packet loss. Check Wi-Fi or use a more stable network."))
+            if (maxLoss >= 50) add(L("部分 TCP 探测未收到响应，建议检查 WiFi 信号或改用更稳定的网络。", "Some TCP probes failed. Check Wi-Fi or use a more stable network."))
             if (offline > 0) add(L("$offline 位成员的虚拟 IP 探测暂时不可达；这不代表对方已离开大厅，也不能单独据此判断语音状态。", "$offline member(s)' virtual-IP probes are currently unreachable. This does not mean they left the lobby or determine voice status."))
-            if (isEmpty()) add(L("连接质量良好，无需调整。", "Connection quality is good."))
+            if (isEmpty() && measured.size == result.size) add(L("连接质量良好，无需调整。", "Connection quality is good."))
         }
     }
     val scoreColor = if (score >= 80) GrassGreen else if (score >= 50) Color(0xFFF59E0B) else DangerRed
@@ -203,13 +168,11 @@ fun ConnectionDiagnosticDialog(state: MctierUiState, onDismiss: () -> Unit) {
         containerColor = Panel,
         text = {
             Column {
-                if (loading) {
-                    Text(L("正在诊断连接质量…", "Diagnosing..."), color = TextPrimary.copy(alpha = 0.7f))
-                } else if (rows.isEmpty()) {
+                if (result.isEmpty()) {
                     Text(L("暂无其他成员可诊断", "No other members to diagnose"), color = TextPrimary.copy(alpha = 0.6f))
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("$score", color = scoreColor, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                        Text(if (measured.isEmpty()) "—" else "$score", color = scoreColor, fontSize = 34.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(L("连接评分", "Score"), color = TextPrimary.copy(alpha = 0.6f), fontSize = 12.sp)
@@ -219,14 +182,24 @@ fun ConnectionDiagnosticDialog(state: MctierUiState, onDismiss: () -> Unit) {
                     Spacer(Modifier.height(10.dp))
                     Box(Modifier.heightIn(max = 200.dp)) {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(rows, key = { it.name }) { r ->
+                            items(result, key = { it.id }) { r ->
                                 Row(
                                     Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(PanelHigh).padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(r.name, color = TextPrimary, modifier = Modifier.weight(1f), maxLines = 1)
-                                    val c = if (r.latency == null) DangerRed else if (r.latency < 80) GrassGreen else if (r.latency < 200) Color(0xFFF59E0B) else Color(0xFFFF8A3D)
-                                    Text(if (r.latency == null) L("不可达", "Unreachable") else "${r.latency}ms", color = c, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    val (text, color) = when {
+                                        r.estimated -> "≈${r.latency}ms" to TextPrimary.copy(alpha = 0.7f)
+                                        r.latency != null -> "${r.latency}ms" to when {
+                                            r.latency < 80 -> GrassGreen
+                                            r.latency < 200 -> Color(0xFFF59E0B)
+                                            else -> Color(0xFFFF8A3D)
+                                        }
+                                        r.timedOut -> L("探测超时", "Probe timeout") to DangerRed
+                                        r.hasIp -> L("检测中…", "Checking…") to TextPrimary.copy(alpha = 0.6f)
+                                        else -> L("暂无样本", "No sample") to TextPrimary.copy(alpha = 0.6f)
+                                    }
+                                    Text(text, color = color, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 }
                             }
                         }

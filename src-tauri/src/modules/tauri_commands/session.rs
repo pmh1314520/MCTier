@@ -589,49 +589,10 @@ pub fn open_microphone_privacy_settings() -> Result<(), String> {
     Ok(())
 }
 
-/// 打开 macOS 辅助功能隐私设置：被远程控制需要 MCTier 出现在辅助功能授权
-/// 列表里，该权限无法由应用发起系统弹窗，只能引导用户到对应设置页手动添加。
-#[tauri::command]
-pub fn open_accessibility_privacy_settings() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        crate::modules::macos_platform::open_privacy_settings("accessibility")
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err("该功能仅 macOS 需要".to_string())
-    }
-}
-
-/// 设置 Dock 图标角标（macOS）。`count` 为 0 时清除角标，超过 99 显示 "99+"。
-/// 非 macOS 平台为空操作（Windows 的任务栏未读提示另有实现）。
-#[tauri::command]
-pub fn set_dock_badge(count: u32) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let label = if count == 0 {
-            String::new()
-        } else if count > 99 {
-            "99+".to_string()
-        } else {
-            count.to_string()
-        };
-        crate::modules::macos_platform::set_dock_badge(&label);
-        Ok(())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = count;
-        Ok(())
-    }
-}
-
 /// Restart into the permission-reset startup path. The new process waits for this
 /// WebView to exit before deleting EBWebView, avoiding locked-file failures.
 #[tauri::command]
 pub fn reset_microphone_permission(app: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(any(windows, not(target_os = "macos")))]
     let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败: {}", e))?;
     #[cfg(windows)]
     {
@@ -644,13 +605,7 @@ pub fn reset_microphone_permission(app: tauri::AppHandle) -> Result<(), String> 
         crate::modules::shutdown::force_exit(&app, "重启以重置麦克风权限");
         Ok(())
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app;
-        return open_microphone_privacy_settings();
-    }
-
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(windows))]
     {
         std::process::Command::new(&exe)
             .arg("--reset-microphone-permission")
@@ -659,6 +614,8 @@ pub fn reset_microphone_permission(app: tauri::AppHandle) -> Result<(), String> 
         crate::modules::shutdown::force_exit(&app, "重启以重置麦克风权限");
         Ok(())
     }
+    app.exit(0);
+    Ok(())
 }
 
 /// 静音或取消静音指定玩家
@@ -1098,25 +1055,45 @@ pub async fn get_peer_connection_types(
         crate::modules::resource_manager::ResourceManager::get_easytier_cli_path(&app_handle)
             .map_err(|e| format!("获取 easytier-cli 失败: {}", e))?;
 
-    let mut cmd = tokio::process::Command::new(&cli_path);
-    cmd.args(["-p", &format!("127.0.0.1:{}", port), "-o", "json", "peer"]);
-    #[cfg(target_os = "windows")]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    let parsed = crate::modules::network_service::NetworkService::query_peer_table(
+        &cli_path, port, None,
+    ).await?;
+    Ok(parse_peer_connections(&parsed))
+}
 
-    let output = tokio::time::timeout(std::time::Duration::from_secs(5), cmd.output())
-        .await
-        .map_err(|_| "easytier-cli 查询超时".to_string())?
-        .map_err(|e| format!("运行 easytier-cli 失败: {}", e))?;
-    if !output.status.success() {
-        return Ok(vec![]);
+// `peer -o json` uses formatted strings in EasyTier 2.7. Raw stats from
+// older builds use microseconds and fractional loss. A missing measurement
+// ("-" or "0.00") must not be treated as a successful latency sample.
+fn parse_peer_connections(parsed: &serde_json::Value) -> Vec<PeerConnType> {
+    fn latency(ms: f64) -> Option<u64> {
+        (ms.is_finite() && ms > 0.0 && ms <= 60_000.0).then(|| ms.round().max(1.0) as u64)
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: serde_json::Value =
-        serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
-
+    // The 2.7 CLI renders traffic with humansize::DECIMAL instead of raw bytes.
+    fn bytes(value: &serde_json::Value) -> Option<u64> {
+        if let Some(n) = value.as_u64() {
+            return Some(n);
+        }
+        let mut parts = value.as_str()?.split_whitespace();
+        let number = parts.next()?.parse::<f64>().ok()?;
+        let factor = match parts.next().unwrap_or("B") {
+            "B" => 1.0,
+            "kB" | "KB" => 1e3,
+            "MB" => 1e6,
+            "GB" => 1e9,
+            "TB" => 1e12,
+            _ => return None,
+        };
+        let total = number * factor;
+        (parts.next().is_none() && (0.0..u64::MAX as f64).contains(&total))
+            .then(|| total.round() as u64)
+    }
+    fn loss(value: &serde_json::Value) -> Option<u8> {
+        let percent = match value.as_str() {
+            Some(raw) => raw.trim().strip_suffix('%')?.parse::<f64>().ok()?,
+            None => value.as_f64()? * 100.0,
+        };
+        (0.0..=100.0).contains(&percent).then(|| percent.round() as u8)
+    }
     // 递归收集所有含 ipv4 + cost 的对象（兼容单/多实例的 JSON 结构）
     let mut result: Vec<PeerConnType> = Vec::new();
     fn walk(v: &serde_json::Value, out: &mut Vec<PeerConnType>) {
@@ -1137,17 +1114,20 @@ pub async fn get_peer_connection_types(
                         let latency_ms = stats
                             .and_then(|s| s.get("latency_us"))
                             .and_then(|v| v.as_u64())
-                            .map(|us| us / 1000);
+                            .and_then(|us| latency(us as f64 / 1000.0))
+                            .or_else(|| {
+                                let value = map.get("lat_ms")?;
+                                latency(value.as_f64().or_else(|| value.as_str()?.parse().ok())?)
+                            });
                         let rx_bytes = stats
                             .and_then(|s| s.get("rx_bytes"))
-                            .and_then(|v| v.as_u64());
+                            .or_else(|| map.get("rx_bytes"))
+                            .and_then(bytes);
                         let tx_bytes = stats
                             .and_then(|s| s.get("tx_bytes"))
-                            .and_then(|v| v.as_u64());
-                        let loss_rate = map
-                            .get("loss_rate")
-                            .and_then(|v| v.as_f64())
-                            .map(|f| ((f.clamp(0.0, 1.0)) * 100.0).round() as u8);
+                            .or_else(|| map.get("tx_bytes"))
+                            .and_then(bytes);
+                        let loss_rate = map.get("loss_rate").and_then(loss);
                         out.push(PeerConnType {
                             ip: ip.to_string(),
                             conn_type: conn.to_string(),
@@ -1164,11 +1144,34 @@ pub async fn get_peer_connection_types(
             _ => {}
         }
     }
-    walk(&parsed, &mut result);
+    walk(parsed, &mut result);
     // 去重（同一 IP 保留首个）
     let mut seen = std::collections::HashSet::new();
     result.retain(|e| seen.insert(e.ip.clone()));
-    Ok(result)
+    result
+}
+
+#[cfg(test)]
+mod peer_snapshot_tests {
+    use super::parse_peer_connections;
+    #[test]
+    fn parses_formatted_and_legacy_snapshots_without_false_zero_rtt() {
+        let rows = parse_peer_connections(&serde_json::json!({"instances":[{"peers":[
+            {"ipv4":"10.126.126.1","cost":"Local","lat_ms":"-"},
+            {"ipv4":"10.126.126.2","cost":"p2p","lat_ms":"0.34","loss_rate":"1.5%","rx_bytes":"1.51 kB","tx_bytes":"1.60 MB"},
+            {"ipv4":"10.126.126.3","cost":"relay(2)","lat_ms":"0.00","loss_rate":"-"},
+            {"ipv4":"10.126.126.4","cost":"p2p","stats":{"latency_us":12345},"loss_rate":0.25},
+            {"ipv4":"10.126.126.5","cost":"p2p","lat_ms":"NaN","loss_rate":"123%"}
+        ]}]}));
+        assert_eq!(rows[0].rx_bytes, Some(1510));
+        assert_eq!(rows[0].tx_bytes, Some(1_600_000));
+        assert_eq!(rows.len(), 4);
+        assert_eq!((rows[0].latency_ms, rows[0].loss_rate), (Some(1), Some(2)));
+        assert_eq!(rows[1].conn_type, "relay");
+        assert_eq!((rows[1].latency_ms, rows[1].loss_rate), (None, None));
+        assert_eq!((rows[2].latency_ms, rows[2].loss_rate), (Some(12), Some(25)));
+        assert_eq!((rows[3].latency_ms, rows[3].loss_rate), (None, None));
+    }
 }
 
 // ==================== 窗口控制命令 ====================
@@ -1205,7 +1208,7 @@ pub async fn toggle_mini_mode(mini_mode: bool, window: tauri::Window) -> Result<
     log::info!("切换迷你模式: {}", mini_mode);
 
     if mini_mode {
-        // Mini mode stays compact on every platform.
+        // 迷你模式：小窗口 + 置顶
         window
             .set_size(tauri::Size::Physical(tauri::PhysicalSize {
                 width: 320,
@@ -1221,13 +1224,12 @@ pub async fn toggle_mini_mode(mini_mode: bool, window: tauri::Window) -> Result<
             .set_resizable(false)
             .map_err(|e| format!("设置窗口不可调整大小失败: {}", e))?;
     } else {
-        // Restore the desktop window to the platform's intended logical size.
-        #[cfg(target_os = "macos")]
-        let (width, height) = (980.0, 680.0);
-        #[cfg(not(target_os = "macos"))]
-        let (width, height) = (1000.0, 700.0);
+        // 正常模式：恢复原始大小 + 取消置顶
         window
-            .set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }))
+            .set_size(tauri::Size::Physical(tauri::PhysicalSize {
+                width: 1000,
+                height: 700,
+            }))
             .map_err(|e| format!("设置窗口大小失败: {}", e))?;
 
         window

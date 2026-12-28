@@ -282,13 +282,6 @@ pub async fn save_settings(
         Err(e) => log::warn!("开机自启设置失败（非致命）: {}", e),
     }
 
-    // 4. macOS 菜单栏里的两个勾选项与设置页共用同一份配置，这里同步勾选状态，
-    //    避免「设置页改了、菜单栏还是旧状态」的不一致。非 macOS 为空操作。
-    crate::modules::macos_menu::set_auto_start_checked(auto_startup);
-    if let Some(v) = close_to_tray {
-        crate::modules::macos_menu::set_close_to_menu_bar_checked(v);
-    }
-
     log::info!("设置保存完成");
     Ok(())
 }
@@ -380,12 +373,7 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<serde_json::Valu
             crate::modules::linux_platform::auto_start_enabled()
         }
 
-        #[cfg(target_os = "macos")]
-        {
-            crate::modules::macos_platform::auto_start_enabled()
-        }
-
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             false
         }
@@ -412,7 +400,7 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<serde_json::Valu
         "privateSignalingServer": config.private_signaling_server.clone(),
         "alwaysOnTop": config.always_on_top.unwrap_or(true),
         "rememberWindowPosition": config.remember_window_position.unwrap_or(false),
-        "closeToTray": config.close_to_tray.unwrap_or_else(crate::modules::config_manager::default_close_to_tray),
+        "closeToTray": config.close_to_tray.unwrap_or(false),
         "startMinimized": config.start_minimized.unwrap_or(false),
         "customEasytierNodes": config.custom_easytier_nodes.clone().unwrap_or_default(),
         "voiceVolume": config.voice_volume.unwrap_or(1.0),

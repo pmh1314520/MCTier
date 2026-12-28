@@ -51,3 +51,20 @@ export function codeToVk(code: string): VkResult | null {
   if (vk === undefined) return null;
   return { code: vk, extended: EXTENDED.has(code) };
 }
+
+// A local menu can disappear between keydown and keyup. Only end a key the
+// peer actually received: Android treats a lone Escape keyup as Back.
+export function remoteKeyForEvent(
+  pressed: Map<string, VkResult>,
+  { type, code, repeat }: Pick<KeyboardEvent, 'type' | 'code' | 'repeat'>,
+): VkResult | null {
+  if (type === 'keyup') {
+    const key = pressed.get(code);
+    pressed.delete(code);
+    return key ?? null;
+  }
+  if (type !== 'keydown' || (repeat && !pressed.has(code))) return null;
+  const key = codeToVk(code);
+  if (key) pressed.set(code, key);
+  return key;
+}

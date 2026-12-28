@@ -11,7 +11,7 @@ body:
     attributes:
       label: 版本号
       description: 在「关于」窗口可以看到
-      placeholder: 3.10.0
+      placeholder: 3.11.0
     validations:
       required: true
   - type: dropdown

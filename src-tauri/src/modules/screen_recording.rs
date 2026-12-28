@@ -65,9 +65,9 @@ pub async fn recording_create(window: WebviewWindow, state: State<'_, AppState>,
     authorize(&window)?;
     if !["webm", "mp4"].contains(&extension.as_str()) { return Err("无效录屏格式".into()); }
     let directory = configured_directory(&state).await?;
-    let filename = format!("MCTier-{}.{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), extension);
+    let filename = format!("MCTier-{}.{}", jiff::Zoned::now().strftime("%Y%m%d-%H%M%S"), extension);
     let mut path = directory.join(filename);
-    if path.exists() { path = directory.join(format!("MCTier-{}-{}.{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), uuid::Uuid::new_v4().simple(), extension)); }
+    if path.exists() { path = directory.join(format!("MCTier-{}-{}.{}", jiff::Zoned::now().strftime("%Y%m%d-%H%M%S"), uuid::Uuid::new_v4().simple(), extension)); }
     create_at(path).map(Some)
 }
 fn create_at(path: PathBuf) -> Result<RecordingOutput, String> {

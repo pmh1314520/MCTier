@@ -21,8 +21,8 @@ android {
         testInstrumentationRunner = "top.pmh13.mctier.PeerUiInstrumentation"
         minSdk = 26
         targetSdk = 36
-        versionCode = 119
-        versionName = "3.10.0-android"
+        versionCode = 123
+        versionName = "3.11.0-android"
         ndk {
             // The bundled LocalVQE engine is currently built for the primary
             // Android ABI; unsupported ABIs retain the WebRTC hardware AEC/NS path.
@@ -96,7 +96,6 @@ val syncLicenseAssets by tasks.registering(Sync::class) {
     from(repoRoot.file("licenses/image-optimizer.txt"))
     from(repoRoot.file("shared/speech-model.json"))
     from(repoRoot.file("shared/compliance.json"))
-    from(repoRoot.file("patches/easytier-2.6.0-mctier-android.patch"))
     into(licenseAssetDir)
 }
 
@@ -197,14 +196,17 @@ val jvmSecurityHardeningTest by tasks.registering(JavaExec::class) {
         fileTree("${gradle.gradleUserHomeDir}/caches/modules-2/files-2.1/org.hamcrest/hamcrest-core") { include("**/*.jar") },
     )
     mainClass.set("org.junit.runner.JUnitCore")
+    args("top.pmh13.mctier.network.ChatDeliveryTest")
     args("top.pmh13.mctier.network.LobbyAddressTest")
     args("top.pmh13.mctier.network.EasyTierConfigTest")
+    args("top.pmh13.mctier.network.PeerQualityTest")
     args("top.pmh13.mctier.network.ScreenShareQualityTest")
     args("top.pmh13.mctier.network.QuarkDailyAttemptTest")
     args("top.pmh13.mctier.network.QuarkMobileLoginTest")
     args("top.pmh13.mctier.network.QuarkContributionLedgerTest")
     args("top.pmh13.mctier.network.SignalingRegistrationTest")
     args("top.pmh13.mctier.ui.ChatMediaLayoutTest")
+    args("top.pmh13.mctier.ui.ScreenViewportTest")
     args("top.pmh13.mctier.ui.ThemeContrastTest")
     args("top.pmh13.mctier.ui.StartupVersionStageTest")
     args("top.pmh13.mctier.network.PeerPreferencesTest")

@@ -69,10 +69,7 @@ pub(crate) fn ensure_no_link_components(path: &std::path::Path) -> Result<(), St
     for component in path.components() {
         current.push(component.as_os_str());
         match std::fs::symlink_metadata(&current) {
-            Ok(metadata)
-                if is_symlink_or_reparse_point(&metadata)
-                    && !is_macos_system_path_alias(&current) =>
-            {
+            Ok(metadata) if is_symlink_or_reparse_point(&metadata) => {
                 return Err(format!("拒绝经过符号链接或重解析点: {}", current.display()));
             }
             Ok(_) => {}
@@ -450,6 +447,17 @@ mod zip_extraction_tests {
         }
 
         writer.finish().expect("finish test zip");
+    }
+
+    #[test]
+    fn extracts_utf8_names_and_empty_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("聊天附件.zip");
+        let out = temp.path().join("解压");
+        create_zip(&path, &[("联机/地图 📦.txt", "测试".as_bytes()), ("联机/空文件", b"")]);
+        assert_eq!(extract_zip_archive(&path, &out, None).unwrap().len(), 2);
+        assert_eq!(std::fs::read_to_string(out.join("联机/地图 📦.txt")).unwrap(), "测试");
+        assert_eq!(std::fs::metadata(out.join("联机/空文件")).unwrap().len(), 0);
     }
 
     #[test]

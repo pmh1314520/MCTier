@@ -1,3 +1,4 @@
+import { markScreenContent, preferLiveScreen, preferEfficientVideo, tuneVideoSenders } from '../webrtc/videoEncoding';
 /**
  * 远程控制服务（电脑 ⇄ 电脑）
  * - 控制端(controller)：接收被控端屏幕视频，捕获本地鼠标/键盘并通过数据通道发送
@@ -11,7 +12,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { isSignalingSocketRegistered } from '../signaling/registeredSocket';
 import { isSafeIdentifier, isSafeSessionId, sanitizeUntrustedText } from '../../security/trustBoundary';
 import { requestNativeScreen } from '../screenShare/nativeCapture';
-import { DEFAULT_SCREEN_QUALITY } from '../screenShare/quality';
+import { DEFAULT_SCREEN_QUALITY, loadScreenQuality, screenSenderLimits } from '../screenShare/quality';
 
 export type RemoteInputEvent =
   | { kind: 'relative-move'; dx: number; dy: number }
@@ -53,6 +54,7 @@ class RemoteControlService {
   private creatingPeerConnectionFor: string | null = null;
   private inputChannel: RTCDataChannel | null = null;
   private localStream: MediaStream | null = null;
+  private captureQuality = DEFAULT_SCREEN_QUALITY;
   private captureAbort: AbortController | null = null;
   private pendingInput: RemoteInputEvent[] = [];
   private flushTimer: number | null = null;
@@ -207,7 +209,8 @@ class RemoteControlService {
       const captureAbort = new AbortController();
       this.captureAbort = captureAbort;
       // 先保存在局部变量，避免旧授权 Promise 覆盖后续新会话的 localStream。
-      const stream = await requestNativeScreen(DEFAULT_SCREEN_QUALITY, true, captureAbort.signal);
+      this.captureQuality = loadScreenQuality();
+      const stream = await requestNativeScreen(this.captureQuality, true, captureAbort.signal);
       // 用户授权期间对端可能已经停止或会话被本地清理，不能把迟到的媒体流重新挂回旧会话。
       if (!this.isCurrentPeerMessage(sessionId, controllerId, this.playerId)) {
         stream.getTracks().forEach((track) => track.stop());
@@ -216,7 +219,7 @@ class RemoteControlService {
       this.localStream = stream;
       const vt = stream.getVideoTracks()[0];
       if (vt) {
-        vt.contentHint = 'motion';
+        markScreenContent(vt);
         vt.onended = () => {
           if (this.isCurrentPeerSession(sessionId, controllerId) && this.localStream === stream) this.stopControl();
         };
@@ -367,6 +370,7 @@ class RemoteControlService {
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.ontrack = (e) => {
       if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc) || e.track.kind !== 'video') return;
+      preferLiveScreen(e.receiver);
       this.remoteVideoTrackReceived = true;
       this.clearConnectionTimeoutIfReady(pc);
       const stream = e.streams?.[0] ?? new MediaStream([e.track]);
@@ -443,12 +447,18 @@ class RemoteControlService {
         return;
       }
       await this.flushPendingIce(expectedSessionId, expectedPeerId, pc);
+      const efficientSender = await preferEfficientVideo(pc, sdp, this.captureQuality);
+      if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc)) {
+        pc.close();
+        return;
+      }
       const answer = await pc.createAnswer();
       if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc)) {
         pc.close();
         return;
       }
       await pc.setLocalDescription(answer);
+      await tuneVideoSenders(pc, screenSenderLimits(this.captureQuality, true), efficientSender);
       if (!this.isCurrentPeerSession(expectedSessionId, expectedPeerId, pc)) {
         pc.close();
         return;

@@ -1413,6 +1413,26 @@ async fn get_attachment(
     Ok(Bytes::from(encrypted))
 }
 
+// Bridge the small gap between two authenticated *local* SSE subscriptions.
+// Incoming timestamps are assigned here on receipt, not by the peer. Keep
+// media and stateful commands on the normal bounded history recovery path.
+fn recent_chat_texts(
+    history: &VecDeque<ChatMessage>,
+    local_id: &str,
+    now: u64,
+) -> Vec<ChatMessage> {
+    history
+        .iter()
+        .filter(|m| {
+            m.timestamp >= now.saturating_sub(5)
+                && m.player_id != local_id
+                && m.recipient_id.as_deref().is_none_or(|id| id == local_id)
+                && matches!(m.message_type, MessageType::Text | MessageType::Recall)
+        })
+        .cloned()
+        .collect()
+}
+
 async fn stream_messages(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     State(state): State<AppState>,
@@ -1436,12 +1456,19 @@ async fn stream_messages(
     if !allow_request(&state, &identity, peer.ip()).await {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
+    // Subscribe first so arrivals racing the snapshot cannot be missed. The
+    // renderer deduplicates the overlap by message ID, including prior streams.
     let receiver = state.message_tx.subscribe();
-    let stream = BroadcastStream::new(receiver).filter_map(|result| match result {
-        Ok(message) => serde_json::to_string(&message)
+    let recent = recent_chat_texts(
+        &state.local_messages.read(),
+        &identity.player_id,
+        unix_seconds(),
+    );
+    let live = BroadcastStream::new(receiver).filter_map(Result::ok);
+    let stream = tokio_stream::iter(recent).chain(live).filter_map(|message| {
+        serde_json::to_string(&message)
             .ok()
-            .map(|json| Ok(Event::default().data(json))),
-        Err(_) => None,
+            .map(|json| Ok(Event::default().data(json)))
     });
     Ok(Sse::new(stream).keep_alive(
         KeepAlive::new()
@@ -1453,6 +1480,39 @@ async fn stream_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_stream_recovers_only_recent_incoming_chat_in_order() {
+        let room = ChatMessage {
+            id: "lobby".into(),
+            player_id: "other".into(),
+            player_name: "Other".into(),
+            content: "Hello".into(),
+            message_type: MessageType::Text,
+            timestamp: 95,
+            image_data: None,
+            recipient_id: None,
+        };
+        let direct = ChatMessage {
+            id: "direct".into(),
+            recipient_id: Some("me".into()),
+            ..room.clone()
+        };
+        let history = VecDeque::from([
+            ChatMessage { timestamp: 94, ..room.clone() },
+            ChatMessage { player_id: "me".into(), ..room.clone() },
+            ChatMessage { recipient_id: Some("elsewhere".into()), ..room.clone() },
+            ChatMessage { message_type: MessageType::Clipboard, ..room.clone() },
+            room,
+            direct.clone(),
+            ChatMessage { id: "recall".into(), message_type: MessageType::Recall, ..direct },
+        ]);
+        let recent = recent_chat_texts(&history, "me", 100);
+        assert_eq!(
+            recent.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            ["lobby", "direct", "recall"]
+        );
+    }
 
     #[tokio::test]
     async fn encrypted_http_send_and_history_keep_private_messages_confidential() {

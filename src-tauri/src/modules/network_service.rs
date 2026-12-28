@@ -1,19 +1,15 @@
 use crate::modules::error::AppError;
 use crate::modules::resource_manager::ResourceManager;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
-// macOS 走系统授权窗口提权（modules::macos_privilege），本地不再直接派生子进程，
-// 因此这里的 Stdio 只在 Windows / Linux 分支使用。
-#[cfg(any(windows, target_os = "linux"))]
+use std::path::PathBuf;
+#[cfg(any(not(windows), debug_assertions))]
 use std::process::Stdio;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{sleep, Duration};
 
-#[cfg(target_os = "macos")]
-use crate::modules::macos_privileged_daemon;
 #[cfg(windows)]
 use crate::modules::privileged_helper::{self, HelperEvent, HelperSession};
 
@@ -98,15 +94,11 @@ impl Default for NetworkConfig {
 ///
 /// 负责管理 EasyTier 子进程，提供虚拟网络连接功能
 pub struct NetworkService {
-    /// EasyTier 子进程（Windows/Linux 本地派生；macOS 走守护进程，不用此字段）
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    /// EasyTier 子进程
     easytier_process: Arc<Mutex<Option<Child>>>,
     /// Windows 上由窄权限 helper 管理的 EasyTier 会话
     #[cfg(windows)]
     helper_session: Arc<Mutex<Option<HelperSession>>>,
-    /// macOS 常驻守护进程模式下当前活动会话的 tag（用于向守护进程发停止指令）
-    #[cfg(target_os = "macos")]
-    macos_daemon_tag: Arc<Mutex<Option<String>>>,
     /// 网络配置
     config: NetworkConfig,
     /// 当前连接状态
@@ -126,22 +118,6 @@ pub struct NetworkService {
 }
 
 impl NetworkService {
-    /// 选择 EasyTier 可访问的配置目录根路径。macOS 通过 osascript 以 root
-    /// 启动 EasyTier，TCC 保护的 ~/Documents 对该进程不可访问。
-    fn easytier_config_root(working_dir: &Path) -> PathBuf {
-        #[cfg(target_os = "macos")]
-        {
-            let _ = working_dir;
-            crate::modules::app_paths::data_root()
-                .unwrap_or_else(|_| std::env::temp_dir().join(crate::modules::app_paths::APP_ID))
-                .join("easytier")
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            working_dir.to_path_buf()
-        }
-    }
-
     /// 创建新的网络服务实例
     ///
     /// # 参数
@@ -154,8 +130,6 @@ impl NetworkService {
             easytier_process: Arc::new(Mutex::new(None)),
             #[cfg(windows)]
             helper_session: Arc::new(Mutex::new(None)),
-            #[cfg(target_os = "macos")]
-            macos_daemon_tag: Arc::new(Mutex::new(None)),
             config,
             status: Arc::new(Mutex::new(ConnectionStatus::Disconnected)),
             virtual_ip: Arc::new(Mutex::new(None)),
@@ -265,8 +239,8 @@ impl NetworkService {
         }
 
         // ========== 性能优化 ==========
+        cmd.arg("--multi-thread").arg(config.multi_thread.to_string());
         if config.multi_thread {
-            cmd.arg("--multi-thread").arg("true");
             if let Some(count) = config.multi_thread_count {
                 if count >= 2 {
                     cmd.arg("--multi-thread-count").arg(count.to_string());
@@ -288,6 +262,12 @@ impl NetworkService {
         }
 
         // ========== 协议优化 ==========
+        if config.enable_udp_fec {
+            cmd.arg("--enable-udp-fec");
+        }
+        if !config.allow_upnp {
+            cmd.arg("--disable-upnp");
+        }
         if config.enable_kcp_proxy {
             cmd.arg("--enable-kcp-proxy");
             log::info!("  ✅ 启用 KCP 代理");
@@ -308,10 +288,7 @@ impl NetworkService {
             log::info!("  ✅ 禁用 QUIC 输入");
         }
 
-        if let Some(port) = config.quic_listen_port {
-            cmd.arg("--quic-listen-port").arg(port.to_string());
-            log::info!("  ✅ QUIC 监听端口: {}", port);
-        }
+        // EasyTier 2.7 rejects the legacy --quic-listen-port flag.
 
         // ========== 加密和安全 ==========
         // All application traffic (including media and private messages) uses
@@ -319,10 +296,9 @@ impl NetworkService {
         cmd.arg("--encryption-algorithm").arg("aes-256-gcm");
 
         // ========== 网络设备 ==========
-        if config.bind_device {
-            cmd.arg("--bind-device").arg("true");
-            log::info!("  ✅ 绑定到物理设备");
-        }
+        // EasyTier defaults to true. Omitting false breaks loopback and some
+        // multi-interface routes even when the UI explicitly disables binding.
+        cmd.arg("--bind-device").arg(config.bind_device.to_string());
 
         if let Some(ref dev_name) = config.dev_name {
             if !dev_name.is_empty() {
@@ -574,13 +550,8 @@ impl NetworkService {
 
         // Windows cleanup and resource materialization are performed by the
         // narrow elevated helper. Unix keeps the existing local cleanup path.
-        #[cfg(target_os = "linux")]
+        #[cfg(not(windows))]
         Self::cleanup_orphan_processes().await;
-
-        // macOS must not use a global pkill: another MCTier instance or a user
-        // running EasyTier independently may own a different utun interface.
-        #[cfg(target_os = "macos")]
-        log::info!("macOS 启动前跳过全局 EasyTier 清理，只管理当前实例");
 
         // 清空上一次的 stderr 缓存
         self.last_stderr.lock().await.clear();
@@ -613,10 +584,7 @@ impl NetworkService {
         {
             // working_dir 在非 Windows 分支没有其他用途，显式消费避免 unused 告警。
             let _ = working_dir;
-            #[cfg(target_os = "linux")]
             log::info!("Linux 平台：EasyTier 使用内核 TUN（/dev/net/tun），无需驱动文件");
-            #[cfg(target_os = "macos")]
-            log::info!("macOS 平台：EasyTier 使用系统 utun 网络接口，无需 WinTun 驱动");
         }
 
         // 生成唯一的实例名称（基于时间戳和随机数）
@@ -630,24 +598,27 @@ impl NetworkService {
         );
         log::info!("生成实例名称: {}", instance_name);
 
-        // 清理旧的配置目录（启动时清理）。macOS root 子进程不能访问 TCC 保护的
-        // ~/Documents，即使 UI 用户已授权；所以它的配置目录放到 Application Support。
+        // 清理旧的配置目录（启动时清理）
         #[cfg(not(windows))]
         {
-            let config_root = Self::easytier_config_root(working_dir);
             log::info!("正在清理旧的配置目录...");
-            if let Ok(entries) = std::fs::read_dir(&config_root) {
+            if let Ok(entries) = std::fs::read_dir(&working_dir) {
                 for entry in entries.flatten() {
                     if let Ok(file_name) = entry.file_name().into_string() {
+                        // 只清理以 config_mctier- 开头的目录
                         if file_name.starts_with("config_mctier-") {
                             let old_config_path = entry.path();
                             match std::fs::remove_dir_all(&old_config_path) {
-                                Ok(_) => log::info!("已清理旧配置目录: {:?}", old_config_path),
-                                Err(e) => log::warn!(
-                                    "清理旧配置目录失败: {:?}, 错误: {}",
-                                    old_config_path,
-                                    e
-                                ),
+                                Ok(_) => {
+                                    log::info!("已清理旧配置目录: {:?}", old_config_path);
+                                }
+                                Err(e) => {
+                                    log::warn!(
+                                        "清理旧配置目录失败: {:?}, 错误: {}",
+                                        old_config_path,
+                                        e
+                                    );
+                                }
                             }
                         }
                     }
@@ -655,9 +626,8 @@ impl NetworkService {
             }
         }
 
-        // 创建独立的配置目录。macOS 放在用户数据目录中，避免 root 进程触发 TCC 拒绝。
-        let config_dir =
-            Self::easytier_config_root(working_dir).join(format!("config_{}", instance_name));
+        // 创建独立的配置目录
+        let config_dir = working_dir.join(format!("config_{}", instance_name));
         // The direct Windows development path does not use the privileged
         // helper, so it must materialize the per-instance config directory
         // before spawning EasyTier. Release Windows builds create it in the
@@ -829,9 +799,10 @@ impl NetworkService {
             .arg("--rpc-portal")
             .arg(format!("127.0.0.1:{}", rpc_port)) // 显式绑定回环地址：避免裸端口被绑到 0.0.0.0 而撞上 Windows(Hyper-V/Docker) 保留端口段导致 os error 10013
             .arg("--listeners")
-            .arg(listener)
-            .arg("--default-protocol")
-            .arg(default_protocol);
+            .arg(listener);
+        if final_config.default_protocol.as_deref().is_none_or(str::is_empty) {
+            cmd.arg("--default-protocol").arg(default_protocol);
+        }
 
         // 应用高级配置
         Self::apply_advanced_config(&mut cmd, &final_config);
@@ -885,9 +856,6 @@ impl NetworkService {
             rpc_port
         );
 
-        // Only the Windows privileged-helper path forwards args separately;
-        // every other platform spawns `cmd`, which already carries them.
-        #[cfg(all(windows, not(debug_assertions)))]
         let launch_args = cmd_args.clone();
 
         // Windows 生产模式：使用 privileged helper
@@ -945,14 +913,12 @@ impl NetworkService {
 
             log::info!("EasyTier 进程已启动（开发模式），等待获取虚拟 IP...");
 
-            let virtual_ip_clone = Arc::clone(&self.virtual_ip);
             let status_clone = Arc::clone(&self.status);
             let is_running_stdout = Arc::clone(&self.is_running);
             let stderr_buf_stdout = Arc::clone(&self.last_stderr);
             tokio::spawn(async move {
                 Self::monitor_stdout(
                     stdout,
-                    virtual_ip_clone,
                     status_clone,
                     is_running_stdout,
                     stderr_buf_stdout,
@@ -988,7 +954,7 @@ impl NetworkService {
             });
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(not(windows))]
         {
             cmd.current_dir(working_dir)
                 .stdout(Stdio::piped())
@@ -1015,14 +981,12 @@ impl NetworkService {
 
             log::info!("EasyTier 进程已启动，等待获取虚拟 IP...");
 
-            let virtual_ip_clone = Arc::clone(&self.virtual_ip);
             let status_clone = Arc::clone(&self.status);
             let is_running_stdout = Arc::clone(&self.is_running);
             let stderr_buf_stdout = Arc::clone(&self.last_stderr);
             tokio::spawn(async move {
                 Self::monitor_stdout(
                     stdout,
-                    virtual_ip_clone,
                     status_clone,
                     is_running_stdout,
                     stderr_buf_stdout,
@@ -1055,91 +1019,13 @@ impl NetworkService {
             });
         }
 
-        // macOS：utun 接口只能由 root 创建。改用常驻特权守护进程——第一次授权后，
-        // 整个 app 运行期复用同一个 root 守护进程启停 EasyTier，不再每次大厅弹密码。
-        // 安全模型（固定可执行文件 + 参数白名单 + 一次性 token）见 modules::macos_privileged_daemon。
-        #[cfg(target_os = "macos")]
-        {
-            // 确保守护进程在运行（首次会弹一次授权；之后幂等直接返回）。
-            macos_privileged_daemon::ensure_daemon(&easytier_path)
-                .await
-                .map_err(|e| {
-                    log::error!("启动 macOS 特权守护进程失败: {}", e);
-                    AppError::ProcessError(e)
-                })?;
-
-            let session = macos_privileged_daemon::start_session(
-                &easytier_path,
-                &cmd_args,
-                &instance_name,
-            )
-            .await
-            .map_err(|e| {
-                log::error!("通过守护进程启动 EasyTier 失败: {}", e);
-                AppError::ProcessError(e)
-            })?;
-
-            *self.macos_daemon_tag.lock().await = Some(session.tag.clone());
-            *self.is_running.lock().await = true;
-            *self.instance_config_dir.lock().await = Some(config_dir.clone());
-
-            log::info!("EasyTier 进程已启动（macOS 常驻守护进程），等待获取虚拟 IP...");
-
-            let virtual_ip_clone = Arc::clone(&self.virtual_ip);
-            let status_clone = Arc::clone(&self.status);
-            let is_running_stdout = Arc::clone(&self.is_running);
-            let stderr_buf_stdout = Arc::clone(&self.last_stderr);
-            tokio::spawn(async move {
-                Self::monitor_stdout(
-                    session.stdout,
-                    virtual_ip_clone,
-                    status_clone,
-                    is_running_stdout,
-                    stderr_buf_stdout,
-                )
-                .await;
-            });
-
-            // easytier-core 的 stderr（经 FIFO 转发）。守护进程模式下没有可 try_wait 的
-            // 子进程句柄，改用 stderr FIFO 的 EOF 作为「进程已退出」信号：easytier 退出后
-            // 写端关闭，这个 monitor 读到 EOF 返回，随即把状态收敛为断开/错误。
-            let is_running_clone = Arc::clone(&self.is_running);
-            let status_clone2 = Arc::clone(&self.status);
-            let virtual_ip_clone2 = Arc::clone(&self.virtual_ip);
-            let stderr_buf_clone = Arc::clone(&self.last_stderr);
-            tokio::spawn(async move {
-                Self::monitor_stderr(
-                    session.stderr,
-                    Arc::clone(&is_running_clone),
-                    Arc::clone(&status_clone2),
-                    Arc::clone(&stderr_buf_clone),
-                )
-                .await;
-                // stderr EOF = easytier 已退出。收敛状态，避免 UI 卡在「连接中」。
-                let was_connected =
-                    matches!(&*status_clone2.lock().await, ConnectionStatus::Connected(_));
-                let already_error =
-                    matches!(&*status_clone2.lock().await, ConnectionStatus::Error(_));
-                if was_connected {
-                    *status_clone2.lock().await = ConnectionStatus::Disconnected;
-                } else if !already_error {
-                    let recent: Vec<String> =
-                        stderr_buf_clone.lock().await.iter().cloned().collect();
-                    let msg = Self::describe_exit_failure(None, &recent);
-                    *status_clone2.lock().await = ConnectionStatus::Error(msg);
-                }
-                *is_running_clone.lock().await = false;
-                *virtual_ip_clone2.lock().await = None;
-                log::debug!("macOS 守护进程会话 stderr EOF：EasyTier 已退出");
-            });
-        }
-
         log::info!("EasyTier 进程已启动，等待获取虚拟 IP...");
 
         // 等待获取虚拟 IP（最多等待 60 秒）
         let timeout_duration = Duration::from_secs(60);
         let start_time = std::time::Instant::now();
         let mut last_log_time = std::time::Instant::now();
+        let mut next_query = std::time::Instant::now();
 
         loop {
             // 检查是否超时
@@ -1175,17 +1061,30 @@ impl NetworkService {
                 return Err(AppError::NetworkError(err_msg));
             }
 
-            // 检查是否已从输出中获取到虚拟 IP
-            let ip = self.virtual_ip.lock().await.clone();
-            if let Some(ip_addr) = ip {
-                log::info!("✅ 从输出中成功获取虚拟 IP: {}", ip_addr);
-                *self.status.lock().await = ConnectionStatus::Connected(ip_addr.clone());
-                return Ok(ip_addr);
+            // 2.7 no longer reliably logs the local IP. A log line can also
+            // contain another peer's address. Query only the instance we started.
+            if next_query.elapsed() >= Duration::from_millis(500) {
+                if let Ok(path) = ResourceManager::get_easytier_cli_path(app_handle) {
+                    if let Ok(rows) = Self::query_peer_table(&path, rpc_port, Some(&instance_name)).await {
+                        if let Some(ip) = Self::local_address(&rows) {
+                            // Publish the address and state together, without suspending
+                            // under a lock or reviving a stopped/failed connection.
+                            if let (Ok(mut status), Ok(mut address), Ok(running)) = (
+                                self.status.try_lock(),
+                                self.virtual_ip.try_lock(),
+                                self.is_running.try_lock(),
+                            ) {
+                                if *running && matches!(*status, ConnectionStatus::Connecting) {
+                                    *address = Some(ip.clone());
+                                    *status = ConnectionStatus::Connected(ip.clone());
+                                    return Ok(ip);
+                                }
+                            }
+                        }
+                    }
+                }
+                next_query = std::time::Instant::now();
             }
-
-            // 【已废弃】不再使用 CLI 工具查询虚拟IP
-            // easytier-cli已移除，完全依赖从标准输出解析虚拟IP
-            // 如果超时仍未获取到IP，将在下面的超时检查中返回错误
 
             // 检查进程是否崩溃
             let is_running = *self.is_running.lock().await;
@@ -1205,6 +1104,40 @@ impl NetworkService {
             // 等待一小段时间后重试
             sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    pub(crate) async fn query_peer_table(
+        cli: &std::path::Path,
+        port: u16,
+        instance: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let mut cmd = Command::new(cli);
+        cmd.kill_on_drop(true);
+        if let Some(name) = instance {
+            cmd.args(["-n", name]);
+        }
+        cmd.args(["-p", &format!("127.0.0.1:{port}"), "-o", "json", "peer"]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let output = tokio::time::timeout(Duration::from_secs(3), cmd.output())
+            .await
+            .map_err(|_| "easytier-cli 查询超时".to_owned())?
+            .map_err(|e| format!("运行 easytier-cli 失败: {e}"))?;
+        if !output.status.success() {
+            return Err("EasyTier RPC 暂不可用".to_owned());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("EasyTier 返回格式异常: {e}"))
+    }
+
+    fn local_address(rows: &serde_json::Value) -> Option<String> {
+        rows.as_array()?.iter().find_map(|row| {
+            if !row.get("cost")?.as_str()?.eq_ignore_ascii_case("local") {
+                return None;
+            }
+            let address = row.get("ipv4")?.as_str()?.parse::<std::net::Ipv4Addr>().ok()?;
+            (address.is_private() && (1..=254).contains(&address.octets()[3]))
+                .then(|| address.to_string())
+        })
     }
 
     /// 检测端口是否可用
@@ -1306,9 +1239,7 @@ impl NetworkService {
     /// 只匹配 `easytier-core` 这个精确名字（-x 全名匹配，不用 -f 匹配整条命令行），
     /// 避免命令行里恰好出现该字样的无关进程被误杀。pkill 无匹配时返回非 0，
     /// 与 Windows 的 taskkill 一致，不视为错误。
-    // Only Linux calls this; macOS deliberately skips the global pkill (see the
-    // call site) so it never kills another instance's utun owner.
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "windows"))]
     async fn cleanup_orphan_processes() {
         log::info!("🧹 [PreStart] 检查并清理可能残留的孤儿 easytier-core 进程...");
         let output = tokio::process::Command::new("pkill")
@@ -1337,36 +1268,31 @@ impl NetworkService {
     ///
     /// EasyTier 在 Windows 上可能把相同错误写到 stdout、stderr，或通过
     /// 特权 helper 转发；所有入口都调用这个分类器，避免某一路径静默等待超时。
-    fn classify_easytier_failure(line: &str) -> Option<String> {
+    fn classify_easytier_failure(line: &str) -> Option<&'static str> {
         let lower = line.to_ascii_lowercase();
-        #[cfg(target_os = "windows")]
-        {
-            if lower.contains("not signed") || lower.contains("error 577") {
-                return Some("虚拟网卡驱动文件未签名（Windows 错误 577）：请安装有效签名的 WinTun 驱动，并确认安全软件没有替换或拦截驱动".to_string());
-            }
-            if lower.contains("拒绝访问")
-                || lower.contains("access is denied")
-                || lower.contains("os error 5")
-                || lower.contains("win32 error 5")
-                || lower.contains("error code: 5")
-            {
-                return Some("EasyTier 创建虚拟网卡时访问被拒绝（Windows 错误 5）：请以管理员身份运行 MCTier，并确认 WinTun 驱动和安全软件权限".to_string());
-            }
-            if lower.contains("tun device error") || lower.contains("failed to create adapter") {
-                return Some("虚拟网卡创建失败：请右键以管理员身份运行 MCTier，并将本软件加入杀毒软件/防火墙白名单；若仍失败，请确认 WinTun 驱动可用".to_string());
-            }
-        }
-        #[cfg(target_os = "macos")]
-        if lower.contains("tun device error") || lower.contains("failed to create adapter") {
-            return Some("macOS 虚拟网卡创建失败：EasyTier 需要管理员权限才能创建 utun 接口。请在系统授权窗口中输入管理员密码后重试；若已授权仍失败，请检查是否有其它 VPN/utun 占用，或等上一个大厅的网络接口释放后重试".to_string());
-        }
-        #[cfg(target_os = "linux")]
-        if lower.contains("tun device error") || lower.contains("failed to create adapter") {
+        if lower.contains("not signed") || lower.contains("error 577") {
             return Some(
-                "Linux TUN 创建失败：请确认 EasyTier 已具备 cap_net_admin，且 /dev/net/tun 可用"
-                    .to_string(),
+                "虚拟网卡驱动文件未签名（Windows 错误 577）：请安装有效签名的 WinTun 驱动，并确认安全软件没有替换或拦截驱动",
             );
         }
+
+        if lower.contains("拒绝访问")
+            || lower.contains("access is denied")
+            || lower.contains("os error 5")
+            || lower.contains("win32 error 5")
+            || lower.contains("error code: 5")
+        {
+            return Some(
+                "EasyTier 创建虚拟网卡时访问被拒绝（Windows 错误 5）：请以管理员身份运行 MCTier，并确认 WinTun 驱动和安全软件权限",
+            );
+        }
+
+        if lower.contains("tun device error") || lower.contains("failed to create adapter") {
+            return Some(
+                "虚拟网卡创建失败：请右键以管理员身份运行 MCTier，并将本软件加入杀毒软件/防火墙白名单；若仍失败，请确认 WinTun 驱动可用",
+            );
+        }
+
         None
     }
 
@@ -1388,18 +1314,7 @@ impl NetworkService {
             .iter()
             .find_map(|line| Self::classify_easytier_failure(line))
         {
-            return message;
-        }
-
-        // macOS：管理员授权被取消时 osascript 以 -128 退出并把 "User canceled." 写到
-        // stderr。这是授权问题而非 EasyTier 故障，必须给出可操作的中文提示，
-        // 否则用户只会看到一行英文 execution error。
-        #[cfg(target_os = "macos")]
-        if recent_stderr.iter().any(|line| {
-            let l = line.to_lowercase();
-            l.contains("user canceled") || l.contains("user cancelled") || l.contains("(-128)")
-        }) {
-            return "未能获得管理员授权：macOS 需要管理员权限才能创建 utun 虚拟网卡。请重新创建大厅，并在系统弹窗中输入当前用户的登录密码（点击“取消”或反复输错都会直接导致创建失败）".to_string();
+            return message.to_string();
         }
 
         // 端口绑定被拒绝（os error 10013 / WSAEACCES）——常见于二次使用时上一个
@@ -1464,43 +1379,19 @@ impl NetworkService {
                 return msg.to_string();
             }
 
-            #[cfg(target_os = "macos")]
-            {
-                // macOS root 启动时访问受 TCC 保护的 Documents 目录会得到 EPERM。
-                // 该错误发生在 EasyTier 读取 config-dir 之前，必须给出针对性提示。
-                let permission_denied = recent_stderr.iter().any(|line| {
-                    let lower = line.to_lowercase();
-                    lower.contains("operation not permitted") || lower.contains("os error 1")
-                });
-                if permission_denied {
-                    return "EasyTier 访问 macOS 受保护目录或虚拟网卡时被拒绝（Operation not permitted）：已自动使用应用数据目录；若仍失败，请检查 macOS 管理员授权及其它 VPN/utun 占用".to_string();
-                }
-            }
-
-            #[cfg(target_os = "windows")]
-            let fallback = "可能被安全软件拦截、虚拟网卡创建失败或缺少运行库";
-            #[cfg(target_os = "macos")]
-            let fallback =
-                "可能是系统权限或虚拟网卡访问被拒绝，请检查 macOS 管理员授权与 VPN/utun 占用";
-            #[cfg(target_os = "linux")]
-            let fallback = "可能是 TUN 设备权限不足或缺少运行库，请确认 /dev/net/tun 可用";
             if let Some(hint) = stderr_hint {
                 return format!("EasyTier 进程意外终止（退出码 {}）：{}", code, hint);
             }
-            return format!("EasyTier 进程意外终止（退出码 {}）：{}", code, fallback);
+            return format!(
+                "EasyTier 进程意外终止（退出码 {}）：可能被安全软件拦截、虚拟网卡创建失败或缺少运行库",
+                code
+            );
         }
 
         if let Some(hint) = stderr_hint {
             return format!("EasyTier 进程意外终止：{}", hint);
         }
-        #[cfg(target_os = "windows")]
-        return "EasyTier 进程意外终止：可能被安全软件拦截、虚拟网卡创建失败或缺少运行库，请以管理员身份运行并将本软件加入杀毒软件白名单".to_string();
-        #[cfg(target_os = "macos")]
-        return "EasyTier 进程意外终止：请检查 macOS 管理员授权、应用数据目录权限及 VPN/utun 占用"
-            .to_string();
-        #[cfg(target_os = "linux")]
-        return "EasyTier 进程意外终止：请确认 /dev/net/tun 可用且 EasyTier 具备 cap_net_admin"
-            .to_string();
+        "EasyTier 进程意外终止：可能被安全软件拦截、虚拟网卡创建失败或缺少运行库，请尝试以管理员身份运行并将本软件加入杀毒软件白名单".to_string()
     }
 
     fn redact_sensitive_line(line: &str) -> String {
@@ -1539,7 +1430,6 @@ impl NetworkService {
                     Self::handle_helper_output(
                         &line,
                         false,
-                        &virtual_ip,
                         &status,
                         &is_running,
                         &last_stderr,
@@ -1550,7 +1440,6 @@ impl NetworkService {
                     Self::handle_helper_output(
                         &line,
                         true,
-                        &virtual_ip,
                         &status,
                         &is_running,
                         &last_stderr,
@@ -1590,7 +1479,6 @@ impl NetworkService {
     async fn handle_helper_output(
         line: &str,
         is_stderr: bool,
-        virtual_ip: &Arc<Mutex<Option<String>>>,
         status: &Arc<Mutex<ConnectionStatus>>,
         is_running: &Arc<Mutex<bool>>,
         last_stderr: &Arc<Mutex<std::collections::VecDeque<String>>>,
@@ -1624,7 +1512,7 @@ impl NetworkService {
         }
         if let Some(message) = Self::classify_easytier_failure(&safe_line) {
             *is_running.lock().await = false;
-            *status.lock().await = ConnectionStatus::Error(message);
+            *status.lock().await = ConnectionStatus::Error(message.to_string());
             return;
         }
         if safe_line.contains("DidNotSwitchProtocols(") {
@@ -1633,34 +1521,20 @@ impl NetworkService {
                 ConnectionStatus::Error("EasyTier WebSocket 节点握手失败".to_string());
             return;
         }
-        if let Some(ip) = Self::extract_ip_from_line(&safe_line) {
-            if let Ok(address) = ip.parse::<std::net::Ipv4Addr>() {
-                let octets = address.octets();
-                if octets[..3] == [10, 126, 126] && octets[3] >= 1 && octets[3] <= 254 {
-                    *virtual_ip.lock().await = Some(address.to_string());
-                    *status.lock().await = ConnectionStatus::Connected(address.to_string());
-                }
-            }
-        }
+
     }
 
-    /// 监控标准输出，解析虚拟 IP
+    /// 监控标准输出，收集进程错误
     ///
-    /// 注意：easytier-core 2.5.0 将运行日志（包括 `tun device error`、
+    /// 注意：easytier-core 可能将运行日志（包括 `tun device error`、
     /// `Failed to create adapter` 等致命错误）输出到 stdout 而非 stderr，
     /// 因此这里必须同时承担错误检测与最近日志缓存的职责。
-    ///
-    /// 读取端在 macOS 上不是子进程管道而是 FIFO（root 监管脚本转发），
-    /// 因此这里对读取端类型保持泛型。
-    async fn monitor_stdout<R>(
-        stdout: R,
-        virtual_ip: Arc<Mutex<Option<String>>>,
+    async fn monitor_stdout(
+        stdout: tokio::process::ChildStdout,
         status: Arc<Mutex<ConnectionStatus>>,
         is_running: Arc<Mutex<bool>>,
         last_stderr: Arc<Mutex<std::collections::VecDeque<String>>>,
-    ) where
-        R: AsyncRead + Unpin,
-    {
+    ) {
         let reader = BufReader::new(stdout);
         let mut lines = reader.lines();
 
@@ -1710,7 +1584,7 @@ impl NetworkService {
             if let Some(message) = Self::classify_easytier_failure(&safe_line) {
                 log::error!("检测到 EasyTier 启动失败: {}", line);
                 *is_running.lock().await = false;
-                *status.lock().await = ConnectionStatus::Error(message);
+                *status.lock().await = ConnectionStatus::Error(message.to_string());
                 continue;
             }
 
@@ -1734,68 +1608,18 @@ impl NetworkService {
             if line.contains("connect to peer error") {
                 log::warn!("检测到 peer 连接错误: {}", line);
             }
-
-            // 解析虚拟 IP
-            // 查找 DHCP 分配的 IP 或明确标记为虚拟IP的行
-            let line_lower = line.to_lowercase();
-
-            // 检查是否包含虚拟IP相关的关键词
-            let _is_virtual_ip_line = line_lower.contains("virtual ip")
-                || line_lower.contains("assigned ip")
-                || line_lower.contains("dhcp")
-                || line_lower.contains("got ip")
-                || line_lower.contains("ipv4 address")
-                || line_lower.contains("ip addr")
-                || line_lower.contains("my ipv4")
-                || (line_lower.contains("ipv4") && line_lower.contains("="));
-
-            // 排除包含 local_addr 的传输端点行。静态模式的 `ipv4 =
-            // "10.126.126.1/24"` 是 EasyTier 唯一会输出的本机地址来源，
-            // 不能再把它当成普通配置噪声丢弃，否则启动会错误等待 60 秒超时。
-            let is_excluded = line.contains("local_addr")
-                || line.contains("local:")
-                || line.contains("listeners")
-                || line.contains("rpc_portal =");
-
-            if !is_excluded {
-                if let Some(ip) = Self::extract_ip_from_line(&line) {
-                    // 排除网络地址（最后一位是0）和广播地址（最后一位是255）
-                    let parts: Vec<&str> = ip.split('.').collect();
-                    if parts.len() == 4 {
-                        if let Ok(last_octet) = parts[3].parse::<u8>() {
-                            // 只接受 1-254 的主机地址
-                            if last_octet >= 1 && last_octet <= 254 {
-                                log::info!("✅ 从输出中提取到有效的虚拟 IP: {}", ip);
-                                *virtual_ip.lock().await = Some(ip.clone());
-                                *status.lock().await = ConnectionStatus::Connected(ip);
-                            } else {
-                                log::debug!(
-                                    "跳过无效的主机地址: {} (最后一位: {})",
-                                    ip,
-                                    last_octet
-                                );
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         log::debug!("EasyTier 标准输出监控结束");
     }
 
     /// 监控标准错误
-    ///
-    /// 与 [`Self::monitor_stdout`] 一样对读取端保持泛型：macOS 上读的是 FIFO，
-    /// 另外 osascript 自身的 stderr 也复用这条链路。
-    async fn monitor_stderr<R>(
-        stderr: R,
+    async fn monitor_stderr(
+        stderr: tokio::process::ChildStderr,
         is_running: Arc<Mutex<bool>>,
         status: Arc<Mutex<ConnectionStatus>>,
         last_stderr: Arc<Mutex<std::collections::VecDeque<String>>>,
-    ) where
-        R: AsyncRead + Unpin,
-    {
+    ) {
         let reader = BufReader::new(stderr);
         let mut lines = reader.lines();
 
@@ -1823,7 +1647,7 @@ impl NetworkService {
                 if let Some(message) = Self::classify_easytier_failure(&safe_line) {
                     log::error!("检测到 EasyTier 启动失败: {}", line);
                     *is_running.lock().await = false;
-                    *status.lock().await = ConnectionStatus::Error(message);
+                    *status.lock().await = ConnectionStatus::Error(message.to_string());
                 }
             }
         }
@@ -1832,7 +1656,6 @@ impl NetworkService {
     }
 
     /// 监控进程状态
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     async fn monitor_process(
         process: Arc<Mutex<Option<Child>>>,
         status: Arc<Mutex<ConnectionStatus>>,
@@ -2088,11 +1911,7 @@ impl NetworkService {
             log::warn!("⚠️ [StopEasyTier] 优雅关闭失败，现在尝试强制终止（taskkill /F）...");
             log::warn!("💡 [StopEasyTier] 这是最后的手段，仅在优雅关闭失败时使用");
 
-            #[cfg(target_os = "macos")]
-            {
-                log::warn!("macOS EasyTier 进程未能优雅退出；不会使用全局 pkill，避免影响其他实例");
-            }
-            #[cfg(target_os = "linux")]
+            #[cfg(not(windows))]
             {
                 let _ = tokio::process::Command::new("pkill")
                     .args(["-9", "-x", "easytier-core"])
@@ -2105,11 +1924,6 @@ impl NetworkService {
         log::info!("⏳ [StopEasyTier] 等待进程完全退出（300ms）...");
         sleep(Duration::from_millis(300)).await;
         log::info!("✅ [StopEasyTier] 进程退出等待完成");
-
-        // macOS utun teardown is asynchronous; give the system a short window
-        // before a subsequent lobby reuses the same network resources.
-        #[cfg(target_os = "macos")]
-        sleep(Duration::from_millis(800)).await;
 
         // 【已废弃】不再使用CLI工具清理实例
         // easytier-cli已移除，通过taskkill直接终止进程
@@ -2261,20 +2075,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn easytier_config_root_uses_app_data_on_macos() {
-        let working_dir = PathBuf::from("/Users/example/Documents/MCTier/target/debug");
-        let root = NetworkService::easytier_config_root(&working_dir);
-        #[cfg(target_os = "macos")]
-        {
-            let app_data = crate::modules::app_paths::data_root().expect("app data root");
-            assert!(root.starts_with(app_data));
-            assert!(!root.starts_with(&working_dir));
-        }
-        #[cfg(not(target_os = "macos"))]
-        assert_eq!(root, working_dir);
-    }
-
-    #[test]
     fn test_connection_status_serialization() {
         let status = ConnectionStatus::Connected("10.144.144.1".to_string());
         let json = serde_json::to_string(&status).unwrap();
@@ -2348,81 +2148,62 @@ mod tests {
 
     #[test]
     fn test_classify_easytier_driver_failures() {
-        #[cfg(target_os = "windows")]
-        {
-            let unsigned = NetworkService::classify_easytier_failure("The file is not signed.")
-                .expect("unsigned driver should fail fast");
-            assert!(unsigned.contains("未签名"));
+        let unsigned = NetworkService::classify_easytier_failure("The file is not signed.")
+            .expect("unsigned driver should fail fast");
+        assert!(unsigned.contains("未签名"));
 
-            let denied = NetworkService::classify_easytier_failure(
-                "create adapter failed: 拒绝访问。 (os error 5)",
-            )
-            .expect("access denied should fail fast");
-            assert!(denied.contains("访问被拒绝"));
-        }
+        let denied = NetworkService::classify_easytier_failure(
+            "create adapter failed: 拒绝访问。 (os error 5)",
+        )
+        .expect("access denied should fail fast");
+        assert!(denied.contains("访问被拒绝"));
 
         let tun = NetworkService::classify_easytier_failure("tun device error")
             .expect("tun failure should be classified");
-        // 各平台文案不同：Windows/macOS 用"虚拟网卡创建失败"，Linux 用 cap_net_admin
-        // 相关的专属文案。断言必须按平台分开，否则在 Linux 上会误报失败。
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
         assert!(tun.contains("虚拟网卡创建失败"));
-        // macOS 的文案必须只讲 macOS 的成因（管理员授权 / utun 冲突），
-        // 不能把 Windows 的 WinTun 驱动或"以管理员身份运行"照搬过来。
-        #[cfg(target_os = "macos")]
-        assert!(!tun.contains("WinTun"));
-        #[cfg(target_os = "macos")]
-        assert!(!tun.contains("以管理员身份运行"));
-        #[cfg(target_os = "macos")]
-        assert!(tun.contains("管理员权限"));
-        #[cfg(target_os = "linux")]
-        assert!(tun.contains("Linux TUN 创建失败"));
     }
 
     #[test]
-    fn test_describe_exit_failure_prioritizes_platform_errors() {
-        #[cfg(target_os = "windows")]
-        {
-            let unsigned = NetworkService::describe_exit_failure(
-                Some(1),
-                &["Error: The file is not signed.".to_string()],
-            );
-            assert!(unsigned.contains("未签名"));
+    fn test_describe_exit_failure_prioritizes_driver_and_access_errors() {
+        let unsigned = NetworkService::describe_exit_failure(
+            Some(1),
+            &["Error: The file is not signed.".to_string()],
+        );
+        assert!(unsigned.contains("未签名"));
 
-            let denied = NetworkService::describe_exit_failure(
-                Some(1),
-                &["拒绝访问。 (os error 5)".to_string()],
-            );
-            assert!(denied.contains("访问被拒绝"));
+        let denied = NetworkService::describe_exit_failure(
+            Some(1),
+            &["拒绝访问。 (os error 5)".to_string()],
+        );
+        assert!(denied.contains("访问被拒绝"));
+    }
+
+    #[test]
+    fn local_address_ignores_remote_addresses_and_dhcp_placeholders() {
+        let mut rows = serde_json::json!([
+            {"cost":"p2p", "ipv4":"10.126.126.1"},
+            {"cost":"Local", "ipv4":"0.0.0.0"}
+        ]);
+        assert!(NetworkService::local_address(&rows).is_none());
+        rows[1]["ipv4"] = serde_json::json!("10.126.126.2");
+        assert_eq!(NetworkService::local_address(&rows).as_deref(), Some("10.126.126.2"));
+    }
+
+    #[test]
+    fn explicit_defaults_do_not_inherit_other_kernel_settings() {
+        let mut command = Command::new("easytier-core");
+        let config = crate::modules::config_manager::EasyTierAdvancedConfig {
+            bind_device: false,
+            multi_thread: false,
+            ..Default::default()
+        };
+        NetworkService::apply_advanced_config(&mut command, &config);
+        let args: Vec<_> = command.as_std().get_args().map(|a| a.to_str().unwrap()).collect();
+        for flag in ["--bind-device", "--multi-thread"] {
+            assert!(args.windows(2).any(|pair| pair == [flag, "false"]));
         }
-
-        #[cfg(target_os = "macos")]
-        {
-            let tun =
-                NetworkService::describe_exit_failure(Some(1), &["tun device error".to_string()]);
-            assert!(tun.contains("macOS"));
-            assert!(!tun.contains("WinTun") && !tun.contains("以管理员身份运行"));
-
-            // 用户取消管理员授权时 osascript 的 stderr 必须转成可操作的中文提示，
-            // 而不是把 "execution error: User canceled. (-128)" 原样抛给用户。
-            let canceled = NetworkService::describe_exit_failure(
-                Some(-128),
-                &["execution error: User canceled. (-128)".to_string()],
-            );
-            assert!(canceled.contains("管理员授权"));
-            assert!(!canceled.contains("User canceled"));
-
-            let eperm = NetworkService::describe_exit_failure(
-                Some(1),
-                &["error: Operation not permitted (os error 1)".to_string()],
-            );
-            assert!(eperm.contains("受保护目录或虚拟网卡"));
-            assert!(!eperm.contains("安全软件") && !eperm.contains("WinTun"));
-
-            let fallback = NetworkService::describe_exit_failure(Some(1), &[]);
-            assert!(fallback.contains("macOS 管理员授权"));
-            assert!(!fallback.contains("以管理员身份运行"));
-        }
+        assert!(args.contains(&"--disable-upnp"));
+        assert!(!args.contains(&"--enable-udp-fec"));
     }
 
     #[test]
@@ -2463,6 +2244,8 @@ mod tests {
         for enabled in [false, true] {
             let config = crate::modules::config_manager::EasyTierAdvancedConfig {
                 private_mode: enabled,
+                enable_udp_fec: enabled,
+                allow_upnp: enabled,
                 ..Default::default()
             };
             let mut command = Command::new("easytier-core");
@@ -2470,15 +2253,9 @@ mod tests {
             let args: Vec<_> = command.as_std().get_args().collect();
             let index = args.iter().position(|arg| *arg == "--private-mode");
             if enabled {
-                assert_eq!(
-                    args[index.expect("private mode must be enabled") + 1],
-                    "true"
-                );
+                assert_eq!(args[index.expect("private mode must be enabled") + 1], "true");
             } else {
-                assert!(
-                    index.is_none(),
-                    "disabled private mode must use EasyTier's default"
-                );
+                assert!(index.is_none(), "disabled private mode must use EasyTier's default");
             }
         }
     }
@@ -2486,7 +2263,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_private_mode_arguments_accepted_by_bundled_easytier() {
-        let core = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../binaries/easytier-core.exe");
+        let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/binaries/easytier-core.exe");
         let config_file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(config_file.path(), "[flags]\nprivate_mode = false\n").unwrap();
         for enabled in [false, true] {
@@ -2497,17 +2275,12 @@ mod tests {
             let mut command = Command::new(&core);
             NetworkService::apply_advanced_config(&mut command, &config);
             // Validate the real CLI without creating a TUN device or joining a network.
-            let output = command
-                .as_std_mut()
+            let output = command.as_std_mut()
                 .args(["--check-config", "--config-file"])
                 .arg(config_file.path())
-                .output()
-                .expect("run bundled EasyTier CLI");
-            assert!(
-                output.status.success(),
-                "private_mode={enabled}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+                .output().expect("run bundled EasyTier CLI");
+            assert!(output.status.success(), "private_mode={enabled}: {}",
+                String::from_utf8_lossy(&output.stderr));
         }
     }
 

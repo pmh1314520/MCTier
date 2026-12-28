@@ -3,20 +3,17 @@ name: Build
 # 全平台自动打包。
 #
 # 触发方式：
+#   - PR、push 到 master/main：编译矩阵并提供可审阅的 workflow artifact。
 #   - push 形如 v* 的 tag：出全部平台，并自动创建/更新对应 GitHub Release 并附加产物。
-#     这是**唯一**的自动触发路径。
-#   - workflow_dispatch：手动出包。用 scripts/build-cloud.command（macOS/Linux）
-#     或 scripts/build-cloud.bat（Windows）触发，也可以直接在网页上点。
-#     填了 release_tag 就把产物附到该 Release。
-#
-# 刻意**不**在 push 到分支时运行：那会让每次提交都跑 5 个 job、约 20 分钟的矩阵
-# 并占用 macOS runner 配额。日常验证用本地脚本按需触发。PR 的常规检查由 ci.yml 承担。
+#   - workflow_dispatch：手动出包；填写 release_tag 可把产物附到该 Release。
 #
 # 产物未签名。Windows 安装包会触发 SmartScreen 提示；Android 为 debug APK，
-# 因签名与已发布版本不同，无法覆盖升级，只能卸载重装。正式分发需要签名时，
+# 因签名与已发布版本不同，无法覆盖升级。正式分发需要签名时，
 # 请参见 docs/release-signing.md 的本地/发布机流程。
 on:
+  pull_request:
   push:
+    branches: [master, main]
     tags: ['v*']
   workflow_dispatch:
     inputs:

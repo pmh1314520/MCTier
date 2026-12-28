@@ -13,11 +13,10 @@ import { OPEN_QUARK_SUPPORT } from '../QuarkSupport/QuarkStartupPrompt';
 import { SettingsWindow } from '../SettingsWindow';
 import { OnboardingWizard, isOnboardingDone } from '../OnboardingWizard/OnboardingWizard';
 import { CloseIcon } from '../icons';
-import { useEscapeKey, useWindowLayout } from '../../hooks';
+import { useEscapeKey } from '../../hooks';
 import { useTranslation } from 'react-i18next';
 import { tl } from '../../i18n';
 import { DOWNLOAD_WEBSITE } from '../../services/version/versionPolicy';
-import { isMacOSPlatform } from '../../utils/platform';
 import './MainWindow.css';
 
 const { Title, Paragraph } = Typography;
@@ -28,9 +27,6 @@ const { Title, Paragraph } = Typography;
  */
 export const MainWindow: React.FC<{ startupReady?: boolean }> = ({ startupReady = true }) => {
   const { t } = useTranslation();
-  // 竖屏（默认）/ 横排跟随窗口宽度自动切换，横排时套用桌面双栏布局
-  const layout = useWindowLayout();
-  const desktopLayout = isMacOSPlatform && layout === 'landscape';
   const [showForm, setShowForm] = useState(false);
   const [formMode, setFormMode] = useState<'create' | 'join'>('create');
   const [showAbout, setShowAbout] = useState(false);
@@ -95,28 +91,6 @@ export const MainWindow: React.FC<{ startupReady?: boolean }> = ({ startupReady 
     };
     window.addEventListener('mctier-open-join', onDeepLink as EventListener);
     return () => window.removeEventListener('mctier-open-join', onDeepLink as EventListener);
-  }, []);
-
-  // macOS 应用菜单栏的「设置…」(Cmd+,) 与「关于 MCTier」通过后端事件触发；
-  // App.tsx 收到 Tauri 事件后转成这两个 window 事件，这里打开对应浮层。
-  useEffect(() => {
-    const openSettings = () => {
-      if (useAppStore.getState().appState === 'connecting') return;
-      setShowForm(false);
-      setShowAbout(false);
-      handleShowSettings();
-    };
-    const openAbout = () => {
-      setShowForm(false);
-      setShowSettings(false);
-      setShowAbout(true);
-    };
-    window.addEventListener('mctier-menu-settings', openSettings as EventListener);
-    window.addEventListener('mctier-menu-about', openAbout as EventListener);
-    return () => {
-      window.removeEventListener('mctier-menu-settings', openSettings as EventListener);
-      window.removeEventListener('mctier-menu-about', openAbout as EventListener);
-    };
   }, []);
 
   // ESC键返回 - 在表单或关于页面时返回主界面
@@ -264,11 +238,11 @@ export const MainWindow: React.FC<{ startupReady?: boolean }> = ({ startupReady 
   }
 
   return (
-    <div className={`main-window ${desktopLayout ? 'macos-desktop-window' : ''} ${!enableGpuRendering ? 'gpu-rendering-disabled' : ''}`}>
-      {/* 拖拽区域 - macOS 原生标题栏已包含交通灯；其他平台保留自绘控制区 */}
+    <div className={`main-window ${!enableGpuRendering ? 'gpu-rendering-disabled' : ''}`}>
+      {/* 拖拽区域 - 只在顶部 */}
       <div className="main-window-drag-area" data-tauri-drag-region>
         <QuarkSupportEntry onClick={() => window.dispatchEvent(new Event(OPEN_QUARK_SUPPORT))} />
-        {!isMacOSPlatform && <div className="main-window-controls">
+        <div className="main-window-controls">
           <button className="main-window-control-btn" onClick={handleMinimizeToTray} title={tl('最小化到系统托盘', 'Minimize to system tray')}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="M5 12h14" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
@@ -277,7 +251,7 @@ export const MainWindow: React.FC<{ startupReady?: boolean }> = ({ startupReady 
           <button className="main-window-control-btn main-window-close-btn" onClick={handleCloseMainWindow} title={tl('关闭 MCTier', 'Close MCTier')}>
             <CloseIcon size={16} />
           </button>
-        </div>}
+        </div>
       </div>
       
       <motion.div
@@ -316,7 +290,6 @@ export const MainWindow: React.FC<{ startupReady?: boolean }> = ({ startupReady 
         </motion.div>
 
         <motion.div
-          className="main-window-actions"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.4, duration: 0.4 }}

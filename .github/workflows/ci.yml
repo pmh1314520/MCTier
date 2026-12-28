@@ -35,7 +35,6 @@ jobs:
       - name: Run regression tests
         run: npm test
       - name: Report lint debt
-        continue-on-error: true
         run: npm run lint
 
   rust-source:
@@ -111,10 +110,9 @@ jobs:
           grep -q 'Wintun' THIRD_PARTY_NOTICES.md
 
   cargo-audit:
-    name: Dependency audit (advisory results are visible)
+    name: Desktop dependencies and licenses
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    continue-on-error: true
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -124,10 +122,19 @@ jobs:
         run: |
           cargo install cargo-audit --version 0.22.2 --locked
           cargo install cargo-deny --version 0.20.2 --locked
-      - name: Audit Rust dependencies
-        working-directory: src-tauri
-        continue-on-error: true
-        run: cargo audit
-      - name: Check Rust dependency policy
-        working-directory: src-tauri
-        run: cargo deny check
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Check both desktops, including optional lockfile entries
+        shell: bash
+        run: |
+          failed=0
+          for app in . MCTier-MacOS; do
+            echo "::group::$app"
+            (cd "$app" && npm audit --package-lock-only --ignore-scripts) || failed=1
+            (cd "$app/src-tauri" && cargo metadata --locked --format-version 1 > /dev/null) || failed=1
+            (cd "$app/src-tauri" && cargo audit) || failed=1
+            (cd "$app/src-tauri" && cargo deny check) || failed=1
+            echo '::endgroup::'
+          done
+          exit "$failed"

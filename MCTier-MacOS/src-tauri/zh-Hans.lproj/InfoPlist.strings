@@ -1,0 +1,5 @@
+"NSMicrophoneUsageDescription" = "MCTier 需要访问麦克风来进行大厅语音通话与录制。";
+"NSScreenCaptureUsageDescription" = "MCTier 需要屏幕录制权限来共享屏幕、录制画面并支持被远程协助。";
+"NSAccessibilityUsageDescription" = "MCTier 在你同意被远程协助时，需要辅助功能权限来代为操作键盘和鼠标。";
+"NSAppleEventsUsageDescription" = "MCTier 需要发送系统通知来提示你它仍在菜单栏后台运行。";
+"NSLocalNetworkUsageDescription" = "MCTier 需要访问本地网络来组建虚拟局域网、发现局域网内的游戏世界并共享文件。";

@@ -103,7 +103,11 @@ test('desktop auto-lobby password stays in the OS credential store', () => {
   assert.match(commands, /CredReadW/);
   assert.match(commands, /CredWriteW/);
   assert.match(commands, /CRED_PERSIST_LOCAL_MACHINE/);
-  assert.match(commands, /keyring::Entry::new\("MCTier", "auto-lobby-password"\)/);
+  const secretStore = read('src-tauri/src/modules/secret_store.rs');
+  assert.match(commands, /secret_store::system_entry\("auto-lobby-password"\)/);
+  assert.match(secretStore, /keyring::Entry::new\("MCTier", account\)/);
+  assert.match(secretStore, /keyring::Entry::new_in_store\(&store, "MCTier", account\)/);
+  assert.match(cargoManifest, /dbus-secret-service-keyring-store = .*"crypto-rust"/);
   assert.match(commands, /spawn_blocking\(read_auto_lobby_secret\)/);
   assert.match(commands, /lobby_password:\s*None/);
   assert.match(commands, /"lobbyPassword": lobby_password/);

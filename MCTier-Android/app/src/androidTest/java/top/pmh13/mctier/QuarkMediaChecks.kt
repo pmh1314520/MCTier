@@ -2,8 +2,15 @@ package top.pmh13.mctier
 
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.PixelCopy
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -13,11 +20,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import org.webrtc.JavaI420Buffer
 import top.pmh13.mctier.ui.QuarkMobileLoginForm
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -52,7 +62,7 @@ internal class QuarkMediaChecks(private val test: Instrumentation) {
             }
             if (remote) {
                 repeat(2) { remoteFrame(host) }
-                result.putString("stream", "PASS: remote control video is visible in the actual Compose overlay.\n")
+                result.putString("stream", "PASS: remote control stays visible across UI refreshes and idle video, then releases on stop.\n")
                 return
             }
             test.runOnMainSync {
@@ -298,39 +308,115 @@ internal class QuarkMediaChecks(private val test: Instrumentation) {
         val factory = top.pmh13.mctier.network.RemoteControlController::class.java.getDeclaredField("factory").apply { isAccessible = true }.get(controller) as org.webrtc.PeerConnectionFactory
         val source = factory.createVideoSource(true)
         val track = factory.createVideoTrack("test-picture", source)
-        val frame = org.webrtc.JavaI420Buffer.allocate(640, 360).apply {
-            // BT.601 green, to detect a black/covered surface from real screenshot pixels.
-            listOf(dataY to 145, dataU to 54, dataV to 34).forEach { (buffer, value) ->
+        fun solid(y: Int, u: Int, v: Int) = JavaI420Buffer.allocate(640, 360).apply {
+            listOf(dataY to y, dataU to u, dataV to v).forEach { (buffer, value) ->
                 while (buffer.hasRemaining()) buffer.put(value.toByte())
             }
+        }
+        val frame = solid(145, 54, 34) // BT.601 green
+        val resumed = solid(81, 90, 240) // Red after the pause, so a frozen renderer fails too.
+        // Magenta edge bands reveal aspect-fill cropping even when the centre is green.
+        for (row in 0 until 360) for (column in 0 until 640) {
+            if (row in 14..345 && column in 14..625) continue
+            frame.dataY.put(row * frame.strideY + column, 106.toByte())
+            frame.dataU.put(row / 2 * frame.strideU + column / 2, 202.toByte())
+            frame.dataV.put(row / 2 * frame.strideV + column / 2, 222.toByte())
         }
         try {
             top.pmh13.mctier.network.RemoteControlController::class.java.getDeclaredField("controllerVideoTrack").apply { isAccessible = true }.set(controller, track)
             controllerField.set(repository, controller)
+            val refresh = mutableStateOf(0 to CountDownLatch(0))
             test.runOnMainSync {
                 host.setContent {
                     MaterialTheme {
                         Box(Modifier.fillMaxSize()) {
                             Text("Underlying app content")
-                            top.pmh13.mctier.ui.RemoteControlControllerView(repository, "Renderer test")
+                            val (revision, applied) = refresh.value
+                            top.pmh13.mctier.ui.RemoteControlControllerView(repository, "Renderer test $revision")
+                            SideEffect { applied.countDown() }
                         }
                     }
                 }
             }
             source.capturerObserver.onCapturerStarted(true)
+            fun sendFrame(buffer: JavaI420Buffer) {
+                buffer.retain()
+                val video = org.webrtc.VideoFrame(buffer, 0, System.nanoTime())
+                try { source.capturerObserver.onFrameCaptured(video) } finally { video.release() }
+            }
             repeat(60) {
-                frame.retain()
-                val video = org.webrtc.VideoFrame(frame, 0, System.nanoTime())
-                source.capturerObserver.onFrameCaptured(video)
-                video.release()
+                sendFrame(frame)
                 SystemClock.sleep(100)
             }
             val bitmap = requireNotNull(test.uiAutomation.takeScreenshot())
             val output = File(test.targetContext.getExternalFilesDir(null), "media-checks").apply { mkdirs() }
             File(output, "remote-frame.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             val pixel = bitmap.getPixel(bitmap.width / 2, bitmap.height / 2)
+            val bounds = android.graphics.Rect()
+            lateinit var video: SurfaceView
+            test.runOnMainSync {
+                fun surface(view: View): SurfaceView? {
+                    if (view is SurfaceView) return view
+                    if (view is ViewGroup) for (i in 0 until view.childCount) {
+                        surface(view.getChildAt(i))?.let { return it }
+                    }
+                    return null
+                }
+                video = requireNotNull(surface(host.window.decorView))
+                check(video.getGlobalVisibleRect(bounds))
+                check(bounds.width() == video.width && bounds.height() == video.height)
+                check(kotlin.math.abs(video.width * 9 - video.height * 16) <= 16) { "Unfitted surface: $bounds" }
+            }
+            for (x in listOf(bounds.left + bounds.width() / 100, bounds.right - bounds.width() / 100 - 1)) {
+                for (y in listOf(bounds.top + bounds.height() / 100, bounds.bottom - bounds.height() / 100 - 1)) {
+                    val corner = bitmap.getPixel(x, y)
+                    check(android.graphics.Color.red(corner) > 155 && android.graphics.Color.blue(corner) > 155) {
+                        "Cropped video corner $x,$y in $bounds: ${Integer.toHexString(corner)}"
+                    }
+                }
+            }
             bitmap.recycle()
             check(android.graphics.Color.green(pixel) > 180 && android.graphics.Color.red(pixel) < 80) { "Video surface is black/covered: center=${Integer.toHexString(pixel)}" }
+
+            // No new frame may arrive for a second on a still desktop. An unrelated
+            // Compose update must not drop the last buffer, even for a single vsync.
+            val destroyed = CountDownLatch(1)
+            test.runOnMainSync {
+                video.holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                    override fun surfaceDestroyed(holder: SurfaceHolder) = destroyed.countDown()
+                })
+            }
+            val main = Handler(Looper.getMainLooper())
+            val sample = Bitmap.createBitmap(32, 18, Bitmap.Config.ARGB_8888)
+            try {
+                var sawRed = false
+                for (revision in 1..42) {
+                    if (revision <= 6) sendFrame(frame)
+                    if (revision > 30) sendFrame(resumed)
+                    val applied = CountDownLatch(1)
+                    test.runOnMainSync { refresh.value = revision to applied }
+                    check(applied.await(3, TimeUnit.SECONDS)) { "Refresh $revision did not commit" }
+                    check(destroyed.count == 1L) { "Surface recreated on refresh $revision" }
+                    val copied = CountDownLatch(1)
+                    var status = PixelCopy.ERROR_UNKNOWN
+                    PixelCopy.request(video, sample, { status = it; copied.countDown() }, main)
+                    check(copied.await(3, TimeUnit.SECONDS) && status == PixelCopy.SUCCESS) { "No buffer on refresh $revision: $status" }
+                    val center = sample.getPixel(16, 9)
+                    val green = Color.green(center) > 180 && Color.red(center) < 80
+                    val red = Color.red(center) > 180 && Color.green(center) < 80
+                    if (revision > 30 && red) sawRed = true
+                    check(if (sawRed) red else green) { "Unexpected pixel on refresh $revision: ${Integer.toHexString(center)}" }
+                    SystemClock.sleep(45)
+                }
+                check(sawRed) { "Video never resumed after the pause" }
+                check(destroyed.count == 1L)
+                test.runOnMainSync { controller.stop(notify = false) }
+                check(destroyed.await(3, TimeUnit.SECONDS)) { "Stopped track left its last frame visible" }
+            } finally {
+                sample.recycle()
+            }
         } finally {
             clearContent(host)
             controllerField.set(repository, previous)
@@ -338,6 +424,7 @@ internal class QuarkMediaChecks(private val test: Instrumentation) {
             track.dispose()
             source.dispose()
             frame.release()
+            resumed.release()
         }
     }
 }

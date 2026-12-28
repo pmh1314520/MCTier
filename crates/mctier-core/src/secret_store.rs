@@ -6,6 +6,25 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::{rngs::OsRng, RngCore};
 use std::sync::Mutex;
 
+#[cfg(target_os = "linux")]
+use keyring_core as keyring;
+pub(crate) use keyring::Error as StoreError;
+
+/// Keep the service and account names used by previous releases. On Linux open
+/// a new encrypted session per operation, so a restarted bus or a locked store
+/// does not leave the process with a permanently failed global connection.
+pub(crate) fn system_entry(account: &str) -> Result<keyring::Entry, StoreError> {
+    #[cfg(target_os = "linux")]
+    {
+        let config = std::collections::HashMap::from([("connect-timeout", "5")]);
+        let store: std::sync::Arc<keyring::CredentialStore> =
+            dbus_secret_service_keyring_store::Store::new_with_configuration(&config)?;
+        keyring::Entry::new_in_store(&store, "MCTier", account)
+    }
+    #[cfg(not(target_os = "linux"))]
+    keyring::Entry::new("MCTier", account)
+}
+
 pub const LOCAL_PREFIX: &str = "mctier-local-v1:";
 pub const INVITE_PREFIX: &str = "mctier-invite-v3:";
 const LOCAL_AAD: &[u8] = b"MCTier/local-secret/v1";
@@ -18,7 +37,7 @@ fn local_key() -> Result<[u8; 32], String> {
     if let Some(key) = *cached {
         return Ok(key);
     }
-    let entry = keyring::Entry::new("MCTier", "local-aes256-v1")
+    let entry = system_entry("local-aes256-v1")
         .map_err(|_| "System credential store unavailable")?;
     let key = match entry.get_password() {
         Ok(value) => URL_SAFE_NO_PAD
@@ -26,7 +45,7 @@ fn local_key() -> Result<[u8; 32], String> {
             .map_err(|_| "Invalid local key")?
             .try_into()
             .map_err(|_| "Invalid local key length")?,
-        Err(keyring::Error::NoEntry) => {
+        Err(StoreError::NoEntry) => {
             let mut key = [0u8; 32];
             OsRng.fill_bytes(&mut key);
             entry
@@ -102,13 +121,6 @@ pub fn resolve(value: &str) -> Result<String, String> {
 #[tauri::command]
 pub fn protect_lobby_password(password: String) -> Result<String, String> {
     if password.is_empty() {
-        return Ok(password);
-    }
-    // 已经是本地信封：原样返回。回填最近大厅/收藏时传来的都是信封，重复
-    // resolve+re-seal 每次都要读系统凭据库（macOS 上重签名的开发包还会触发
-    // 钥匙串授权弹窗），一旦失败就把整条回填流程打断，表现为"每次都要重新
-    // 输入密码"。信封在首次创建时已经过了明文策略校验，直接复用是等价的。
-    if password.starts_with(LOCAL_PREFIX) {
         return Ok(password);
     }
     let plain = resolve(&password)?;

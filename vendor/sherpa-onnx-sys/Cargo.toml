@@ -1,0 +1,30 @@
+[package]
+name = "sherpa-onnx-sys"
+version = "1.13.8"
+edition = "2021"
+publish = false
+description = "Raw FFI bindings to the sherpa-onnx C API"
+license = "Apache-2.0"
+repository = "https://github.com/k2-fsa/sherpa-onnx"
+readme = "README.md"
+links = "sherpa-onnx"
+
+keywords = ["ffi", "speech", "sherpa-onnx", "bindings"]
+categories = ["external-ffi-bindings"]
+
+include = [
+    "src/**",
+    "build.rs",
+    "Cargo.toml",
+    "README.md",
+    "LICENSE*",
+]
+
+[features]
+default = ["static"]
+static = []
+shared = []
+
+[build-dependencies]
+sha2 = "0.10"
+tempfile = "3"

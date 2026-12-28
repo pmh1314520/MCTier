@@ -1,0 +1,5 @@
+"NSMicrophoneUsageDescription" = "MCTier uses the microphone for lobby voice chat and recording.";
+"NSScreenCaptureUsageDescription" = "MCTier uses screen recording to share or record your screen and support remote assistance.";
+"NSAccessibilityUsageDescription" = "MCTier uses Accessibility access to control the keyboard and mouse when you approve remote assistance.";
+"NSAppleEventsUsageDescription" = "MCTier sends system notifications to let you know it is still running in the menu bar.";
+"NSLocalNetworkUsageDescription" = "MCTier uses the local network to build the virtual LAN, discover local game worlds, and share files.";

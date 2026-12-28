@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { peerQuality, type LinkSample, type PeerQuality } from '../../services/lobby/peerQuality';
+import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { invoke } from '@tauri-apps/api/core';
 import { Modal, Spin, Tooltip, App as AntdApp } from 'antd';
@@ -50,8 +51,6 @@ import {
   formatLobbyInviteText,
   type LobbyInvite,
 } from '../../services/lobby/lobbyInvite';
-import { useWindowLayout } from '../../hooks';
-import { collapsedWindowSize, expandedWindowSize } from '../../utils/windowLayout';
 import './MiniWindow.css';
 import { AnnouncementBar } from './AnnouncementBar';
 
@@ -273,14 +272,6 @@ export const MiniWindow: React.FC = () => {
   const { message, modal } = AntdApp.useApp();
 
   const [collapsed, setCollapsed] = useState(false);
-  // 竖屏（默认）/ 横排跟随窗口宽度自动切换
-  const layout = useWindowLayout();
-  // 收起后窗口只剩标题栏、宽度也变窄，此时读到的形态不是用户选定的形态。
-  // 记住收起前的形态，展开时按它还原窗口尺寸，避免横排窗口展开后缩成竖屏。
-  const expandedLayoutRef = useRef(layout);
-  useEffect(() => {
-    if (!collapsed) expandedLayoutRef.current = layout;
-  }, [layout, collapsed]);
   const [opacity, setOpacity] = useState(config.opacity ?? 0.95);
   const [isLeaving, setIsLeaving] = useState(false);
   const [showConnectionHelp, setShowConnectionHelp] = useState(false);
@@ -296,8 +287,9 @@ export const MiniWindow: React.FC = () => {
   ); // 游戏内HUD浮层
   const [showDiagnostic, setShowDiagnostic] = useState(false); // 连接诊断弹窗
 
-  // 游戏内 HUD：开启时打开浮层窗。说话/静音状态高频推送（实时绿点），
-  // 延迟/连接类型/速率开销大，单独低频测量并缓存，避免拖慢说话状态的实时性。
+  // One sample per round shared by the lobby, diagnostic dialog and HUD. The 400 ms HUD
+  // refresh never invokes the CLI or opens another set of TCP connections.
+  const qualitySnapshot = React.useRef<Record<string, PeerQuality & { down: number; up: number }>>({});
   useEffect(() => {
     if (!hudOn) {
       void invoke('close_game_hud_window').catch(() => {});
@@ -305,87 +297,6 @@ export const MiniWindow: React.FC = () => {
     }
     void invoke('open_game_hud_window').catch(() => {});
     let stopped = false;
-    let measuring = false;
-    const prevBytes = new Map<string, { rx: number; tx: number; t: number }>();
-    // 缓存：低频测量写入，高频推送读取
-    let latMap: Record<string, { latencyMs: number | null; lossRate: number }> = {};
-    let connMap: Record<
-      string,
-      { latencyMs?: number | null; rxBytes?: number; txBytes?: number; lossRate?: number }
-    > = {};
-    const rateMap = new Map<string, { down: number; up: number }>();
-
-    // 低频（每 4s）测量延迟/连接类型/速率，写入缓存
-    const measure = async () => {
-      if (measuring) return;
-      measuring = true;
-      try {
-        const st = useAppStore.getState();
-        const selfId = st.currentPlayerId;
-        const peerIps = st.players
-          .filter((p) => p.virtualIp && p.id !== selfId)
-          .map((p) => p.virtualIp as string);
-        const nextLat: Record<string, { latencyMs: number | null; lossRate: number }> = {};
-        const nextConn: Record<
-          string,
-          { latencyMs?: number | null; rxBytes?: number; txBytes?: number; lossRate?: number }
-        > = {};
-        const tasks: Promise<void>[] = [];
-        if (peerIps.length > 0) {
-          tasks.push(
-            invoke<{ ip: string; latencyMs: number | null; lossRate: number }[]>(
-              'measure_peers_latency',
-              { peerIps }
-            )
-              .then((lat) => {
-                lat.forEach((l) => {
-                  nextLat[l.ip] = { latencyMs: l.latencyMs, lossRate: l.lossRate };
-                });
-              })
-              .catch(() => {})
-          );
-        }
-        tasks.push(
-          invoke<
-            {
-              ip: string;
-              connType: string;
-              latencyMs?: number | null;
-              rxBytes?: number;
-              txBytes?: number;
-              lossRate?: number;
-            }[]
-          >('get_peer_connection_types')
-            .then((cs) => {
-              cs.forEach((c) => {
-                nextConn[c.ip] = c;
-              });
-            })
-            .catch(() => {})
-        );
-        await Promise.all(tasks);
-        latMap = nextLat;
-        connMap = nextConn;
-        // 上下行速率（KB/s）：用 EasyTier 累计字节做差分
-        const now = Date.now();
-        Object.entries(connMap).forEach(([ip, c]) => {
-          if (typeof c.rxBytes === 'number' || typeof c.txBytes === 'number') {
-            const prev = prevBytes.get(ip);
-            if (prev && now > prev.t) {
-              const dt = (now - prev.t) / 1000;
-              const down = Math.max(0, Math.round(((c.rxBytes || 0) - prev.rx) / dt / 1024));
-              const up = Math.max(0, Math.round(((c.txBytes || 0) - prev.tx) / dt / 1024));
-              rateMap.set(ip, { down, up });
-            }
-            prevBytes.set(ip, { rx: c.rxBytes || 0, tx: c.txBytes || 0, t: now });
-          }
-        });
-      } catch {
-        /* ignore */
-      }
-      measuring = false;
-    };
-
     // 高频（每 400ms）组装并推送：实时说话/静音 + 缓存的延迟/速率
     const push = async () => {
       const st = useAppStore.getState();
@@ -395,11 +306,9 @@ export const MiniWindow: React.FC = () => {
       const peers = st.players.map((p) => {
         const self = p.id === selfId;
         const ip = p.virtualIp || '';
-        const c = connMap[ip];
-        const m = latMap[ip];
-        const rate = rateMap.get(ip);
-        const ping = self ? null : (c?.latencyMs ?? m?.latencyMs ?? null);
-        const loss = self ? 0 : (c?.lossRate ?? m?.lossRate ?? 0);
+        const rate = qualitySnapshot.current[ip];
+        const ping = self ? null : (rate?.latencyMs ?? null);
+        const loss = self ? 0 : (rate?.lossRate ?? 0);
         return {
           playerId: p.id,
           name: p.name,
@@ -407,6 +316,7 @@ export const MiniWindow: React.FC = () => {
           speaking: speaking.has(p.id),
           muted: muted.has(p.id),
           ping,
+          estimated: !self && rate?.estimated === true,
           loss,
           down: self ? 0 : rate?.down || 0,
           up: self ? 0 : rate?.up || 0,
@@ -422,17 +332,12 @@ export const MiniWindow: React.FC = () => {
         }).catch(() => {});
     };
 
-    void measure();
     void push();
-    const measureTimer = window.setInterval(() => {
-      void measure();
-    }, 4000);
     const pushTimer = window.setInterval(() => {
       void push();
     }, 400);
     return () => {
       stopped = true;
-      window.clearInterval(measureTimer);
       window.clearInterval(pushTimer);
     };
   }, [hudOn]);
@@ -463,12 +368,9 @@ export const MiniWindow: React.FC = () => {
   const [showRoomTools, setShowRoomTools] = useState(false); // 房间小工具弹窗
   const [showQrModal, setShowQrModal] = useState(false); // 大厅二维码弹窗(供手机扫码加入)
   const [showHostPanel, setShowHostPanel] = useState(false); // 房主管理面板
-  const [peerLatencies, setPeerLatencies] = useState<
-    Record<
-      string,
-      { latencyMs: number | null; lossRate: number; status: 'online' | 'checking' | 'unreachable' }
-    >
-  >({});
+  const refreshQuality = React.useRef<(() => void) | null>(null);
+  const [measuring, setMeasuring] = useState(false);
+  const [peerLatencies, setPeerLatencies] = useState<Record<string, PeerQuality>>({});
   const [peerConnTypes, setPeerConnTypes] = useState<Record<string, string>>({}); // 虚拟IP -> p2p/relay // 各玩家虚拟IP->延迟ms
   const [isRejoining, setIsRejoining] = useState(false); // 控制重新加入大厅的加载提示
   const [favPlayers, setFavPlayers] = useState<string[]>(() => recentService.getFavoritePlayers()); // 收藏队友
@@ -758,7 +660,7 @@ export const MiniWindow: React.FC = () => {
 
   // 玩家名册指纹：虚拟 IP 是异步补齐的，不能只以人数作为依赖。
   const playerRosterKey = players
-    .map((p) => p.id + ':' + (p.virtualIp ?? ''))
+    .map((p) => [p.id, p.virtualIp, p.sessionGeneration].join(':'))
     .sort()
     .join(',');
 
@@ -810,71 +712,65 @@ export const MiniWindow: React.FC = () => {
     };
   }, [playerRosterKey, lobby?.virtualIp, currentPlayerId]);
 
-  // 【新增】周期性测量到各玩家的延迟，用于连接质量显示（每5秒一次）
   useEffect(() => {
-    if (!lobby || players.length === 0) {
-      setPeerLatencies({});
-      return;
-    }
+    const ips = [...new Set(players.filter(p => p.id !== currentPlayerId && p.virtualIp)
+      .map(p => p.virtualIp as string))];
+    qualitySnapshot.current = {};
+    setPeerLatencies({});
+    setPeerConnTypes({});
+    setMeasuring(false);
+    if (!lobby || !ips.length) return;
     let cancelled = false;
-    const failedRounds = new Map<string, number>();
+    let inFlight = false;
+    let timer: number | undefined;
+    const prevBytes = new Map<string, { rx: number; tx: number; t: number }>();
     const measure = async () => {
-      const ips = players.map((p) => p.virtualIp).filter(Boolean) as string[];
-      if (ips.length === 0) return;
-      try {
-        const results = await invoke<{ ip: string; latencyMs: number | null; lossRate: number }[]>(
-          'measure_peers_latency',
-          { peerIps: ips }
-        );
-        if (cancelled) return;
-        const map: Record<
-          string,
-          {
-            latencyMs: number | null;
-            lossRate: number;
-            status: 'online' | 'checking' | 'unreachable';
+      if (cancelled || inFlight) return;
+      window.clearTimeout(timer);
+      inFlight = true;
+      setMeasuring(true);
+      const [probes, routes] = await Promise.all([
+        invoke<LinkSample[]>('measure_peers_latency', { peerIps: ips }).catch(() => []),
+        invoke<LinkSample[]>('get_peer_connection_types').catch(() => []),
+      ]);
+      if (cancelled) return;
+      const now = performance.now();
+      const byIp = new Map(routes.map(r => [r.ip, r]));
+      const tcp = new Map(probes.map(p => [p.ip, p]));
+      const next: typeof qualitySnapshot.current = {};
+      const types: Record<string, string> = {};
+      for (const ip of ips) {
+        const route = byIp.get(ip);
+        if (route?.connType) types[ip] = route.connType;
+        const quality = peerQuality(route, tcp.get(ip), qualitySnapshot.current[ip]?.failures);
+        let down = 0, up = 0;
+        if (typeof route?.rxBytes === 'number' && typeof route.txBytes === 'number') {
+          const prev = prevBytes.get(ip);
+          if (prev && now > prev.t) {
+            const dt = (now - prev.t) / 1000;
+            down = Math.max(0, Math.round((route.rxBytes - prev.rx) / dt / 1024));
+            up = Math.max(0, Math.round((route.txBytes - prev.tx) / dt / 1024));
           }
-        > = {};
-        results.forEach((r) => {
-          if (r.latencyMs !== null) {
-            failedRounds.set(r.ip, 0);
-            map[r.ip] = { latencyMs: r.latencyMs, lossRate: r.lossRate ?? 0, status: 'online' };
-            return;
-          }
-          const failures = (failedRounds.get(r.ip) ?? 0) + 1;
-          failedRounds.set(r.ip, failures);
-          map[r.ip] = {
-            latencyMs: null,
-            lossRate: r.lossRate ?? 0,
-            status: failures >= 3 ? 'unreachable' : 'checking',
-          };
-        });
-        setPeerLatencies(map);
-        // 连接类型(P2P/中继)：通过 easytier-cli 查询 RPC 路由
-        try {
-          const conns = await invoke<{ ip: string; connType: string }[]>(
-            'get_peer_connection_types'
-          );
-          if (cancelled) return;
-          const cmap: Record<string, string> = {};
-          conns.forEach((c) => {
-            cmap[c.ip] = c.connType;
-          });
-          setPeerConnTypes(cmap);
-        } catch {
-          /* 忽略：连接类型为可选信息 */
+          prevBytes.set(ip, { rx: route.rxBytes, tx: route.txBytes, t: now });
         }
-      } catch (error) {
-        console.warn('测量延迟失败（忽略）:', error);
+        next[ip] = { ...quality, down, up };
       }
+      qualitySnapshot.current = next;
+      setPeerLatencies(next);
+      setPeerConnTypes(types);
+      inFlight = false;
+      setMeasuring(false);
+      // Schedule after completion so a slow CLI cannot overwrite a newer round.
+      timer = window.setTimeout(() => void measure(), 5000);
     };
+    refreshQuality.current = () => void measure();
     void measure();
-    const timer = window.setInterval(() => void measure(), 5000);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      refreshQuality.current = null;
+      window.clearTimeout(timer);
     };
-  }, [players.length, lobby?.virtualIp]);
+  }, [playerRosterKey, currentPlayerId, lobby?.id, lobby?.virtualIp]);
 
   // 监听ESC键返回大厅
   useEffect(() => {
@@ -986,7 +882,7 @@ export const MiniWindow: React.FC = () => {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const { LogicalSize } = await import('@tauri-apps/api/dpi');
         const appWindow = getCurrentWindow();
-        await appWindow.setSize(new LogicalSize(expandedWindowSize(expandedLayoutRef.current)));
+        await appWindow.setSize(new LogicalSize(320, 520));
         console.log('窗口大小已恢复');
       }
 
@@ -1084,12 +980,12 @@ export const MiniWindow: React.FC = () => {
       if (!collapsed) {
         // 收起：缩小窗口到只显示标题栏
         console.log('正在收起窗口...');
-        await appWindow.setSize(new LogicalSize(collapsedWindowSize()));
+        await appWindow.setSize(new LogicalSize(320, 50));
         console.log('窗口已收起');
       } else {
         // 展开：恢复窗口大小
         console.log('正在展开窗口...');
-        await appWindow.setSize(new LogicalSize(expandedWindowSize(expandedLayoutRef.current)));
+        await appWindow.setSize(new LogicalSize(320, 520));
         console.log('窗口已展开');
       }
 
@@ -1107,7 +1003,7 @@ export const MiniWindow: React.FC = () => {
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       const { LogicalSize } = await import('@tauri-apps/api/dpi');
       const appWindow = getCurrentWindow();
-      await appWindow.setSize(new LogicalSize(expandedWindowSize(expandedLayoutRef.current)));
+      await appWindow.setSize(new LogicalSize(320, 520));
       setCollapsed(false);
       await new Promise((resolve) => window.setTimeout(resolve, 320));
     } catch (error) {
@@ -1302,7 +1198,7 @@ export const MiniWindow: React.FC = () => {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const { LogicalSize } = await import('@tauri-apps/api/dpi');
         const appWindow = getCurrentWindow();
-        await appWindow.setSize(new LogicalSize(collapsedWindowSize()));
+        await appWindow.setSize(new LogicalSize(320, 50));
         setCollapsed(true);
         console.log('✅ 聊天室关闭，窗口已自动收起');
       } catch (error) {
@@ -1325,7 +1221,7 @@ export const MiniWindow: React.FC = () => {
         const { getCurrentWindow } = await import('@tauri-apps/api/window');
         const { LogicalSize } = await import('@tauri-apps/api/dpi');
         const appWindow = getCurrentWindow();
-        await appWindow.setSize(new LogicalSize(expandedWindowSize(expandedLayoutRef.current)));
+        await appWindow.setSize(new LogicalSize(320, 520));
         setCollapsed(false);
         console.log('窗口已展开');
       }
@@ -2389,7 +2285,7 @@ export const MiniWindow: React.FC = () => {
                                           </span>
                                         );
                                       }
-                                      const color =
+                                      const color = q.estimated ? '#9aa0a6' :
                                         lat === null
                                           ? '#ff4d4f'
                                           : lat < 80
@@ -2398,7 +2294,7 @@ export const MiniWindow: React.FC = () => {
                                               ? '#faad14'
                                               : '#ff7a45';
                                       const text =
-                                        lat === null ? tl('不可达', 'Unreachable') : `${lat}ms`;
+                                        lat === null ? tl('不可达', 'Unreachable') : `${q.estimated ? '≈' : ''}${lat}ms`;
                                       return (
                                         <span
                                           title={
@@ -2407,7 +2303,9 @@ export const MiniWindow: React.FC = () => {
                                                   '虚拟IP上的聊天端口探测失败，不代表该成员已离开大厅',
                                                   'The chat-port probe over the virtual IP failed; this does not mean the member left the lobby'
                                                 )
-                                              : tl(`延迟 ${lat}ms`, `Latency ${lat}ms`)
+                                              : q.estimated
+                                                ? tl(`中继路径估算 ${lat}ms`, `Estimated relay path: ${lat}ms`)
+                                                : tl(`延迟 ${lat}ms`, `Latency ${lat}ms`)
                                           }
                                           style={{
                                             display: 'inline-flex',
@@ -2782,6 +2680,10 @@ export const MiniWindow: React.FC = () => {
       {/* 连接诊断弹窗 */}
       <ConnectionDiagnosticModal
         visible={showDiagnostic}
+        samples={peerLatencies}
+        connectionTypes={peerConnTypes}
+        loading={measuring}
+        onRefresh={() => refreshQuality.current?.()}
         onClose={() => setShowDiagnostic(false)}
       />
 

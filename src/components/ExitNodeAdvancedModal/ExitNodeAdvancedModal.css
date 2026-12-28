@@ -1,15 +1,3 @@
-@media (min-width: 760px) {
-  :root[data-platform='macos'] .exit-node-advanced-modal {
-    width: min(700px, calc(100vw - 48px)) !important;
-    max-width: calc(100vw - 48px);
-  }
-
-  :root[data-platform='macos'] .exit-node-advanced-modal .ant-modal-body {
-    max-height: min(620px, calc(100dvh - 160px));
-    overflow-y: auto;
-  }
-}
-
 .exit-node-advanced-modal .ant-modal-content {
   background: rgba(25, 25, 35, 0.98);
   backdrop-filter: blur(20px);

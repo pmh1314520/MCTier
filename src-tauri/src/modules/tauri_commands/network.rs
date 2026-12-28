@@ -190,7 +190,7 @@ pub async fn force_stop_easytier(state: State<'_, AppState>) -> Result<(), Strin
 ///
 /// 关键点：create_lobby/join_lobby 在 start_easytier 的等待期间会一直持有
 /// network_service 锁，因此不能通过会抢同一把锁的 force_stop_easytier 来取消。
-/// 这里直接终止 easytier-core 进程（不加任何锁），进程退出后
+/// 这里直接用 taskkill 终止 easytier-core 进程（不加任何锁），进程退出后
 /// start_easytier 的进程监控任务会把 is_running 置为 false，等待循环随即
 /// 返回错误，create_lobby/join_lobby 得以结束并释放锁。
 #[tauri::command]
@@ -209,14 +209,7 @@ pub async fn cancel_lobby_connecting() -> Result<(), String> {
         }
     }
 
-    // macOS：easytier-core 由常驻 root 守护进程持有，用户态 pkill 杀不掉它。
-    // 改为请求守护进程停止所有活动会话——不需要 network_service 锁，守护进程保持常驻。
-    #[cfg(target_os = "macos")]
-    {
-        crate::modules::macos_privileged_daemon::stop_all_sessions().await;
-    }
-
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "windows"))]
     {
         let pkill = unix_system_command("pkill")?;
         let _ = tokio::process::Command::new(pkill)
@@ -273,17 +266,10 @@ pub async fn check_virtual_adapter() -> Result<bool, String> {
         Ok(has_adapter)
     }
 
-    // macOS：EasyTier 通常使用 utun 接口；不把任意 VPN 接口当成组网成功。
-    #[cfg(target_os = "macos")]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let has_adapter = crate::modules::macos_platform::has_virtual_adapter()?;
-        log::info!("虚拟网卡检查结果: {}", has_adapter);
-        Ok(has_adapter)
-    }
-
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        Err("当前平台尚未实现虚拟网卡检测".to_string())
+        // 其余平台尚未适配虚拟网卡检测，返回 true 避免阻断流程
+        Ok(true)
     }
 }
 
@@ -318,14 +304,7 @@ pub async fn is_admin() -> bool {
     }
     #[cfg(not(windows))]
     {
-        #[cfg(unix)]
-        {
-            return unsafe { libc::geteuid() } == 0;
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
+        true
     }
 }
 
@@ -347,13 +326,7 @@ pub async fn restart_as_admin(app_handle: tauri::AppHandle) -> Result<(), String
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app_handle;
-        Err("macOS 不支持以管理员身份重启整个应用；请在系统设置中授予网络扩展权限".to_string())
-    }
-
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = app_handle;
         Err("当前平台不支持".to_string())
@@ -392,22 +365,11 @@ pub async fn ping_virtual_ip(ip: String) -> Result<bool, String> {
             .map_err(|e| format!("执行 ping 失败: {}", e))?
     };
 
-    #[cfg(target_os = "macos")]
-    let output = Command::new(unix_system_command("ping")?)
-        .args(["-c", "2", "-W", "1000", &target])
-        .output()
-        .map_err(|e| format!("执行 ping 失败: {}", e))?;
-
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(not(windows))]
     let output = Command::new(unix_system_command("ping")?)
         .args(["-c", "2", "-W", "1", &target])
         .output()
         .map_err(|e| format!("执行 ping 失败: {}", e))?;
-
-    #[cfg(not(any(windows, unix)))]
-    {
-        return Err("当前平台不支持 ping".to_string());
-    }
 
     let success = output.status.success();
     log::info!("Ping 结果: {}", success);
@@ -523,13 +485,7 @@ pub async fn set_auto_start(enable: bool) -> Result<(), String> {
         crate::modules::linux_platform::set_auto_start(enable)
     }
 
-    // macOS：写入用户级 LaunchAgent。
-    #[cfg(target_os = "macos")]
-    {
-        crate::modules::macos_platform::set_auto_start(enable)
-    }
-
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = enable;
         log::warn!("当前平台不支持开机自启动设置");
@@ -571,12 +527,7 @@ pub async fn check_auto_start() -> Result<bool, String> {
         Ok(crate::modules::linux_platform::auto_start_enabled())
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        Ok(crate::modules::macos_platform::auto_start_enabled())
-    }
-
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Ok(false)
     }

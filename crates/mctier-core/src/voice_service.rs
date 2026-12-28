@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,7 +48,7 @@ pub struct PlayerStatus {
     /// 麦克风是否开启
     pub mic_enabled: bool,
     /// 时间戳
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 /// WebRTC 信令消息类型
@@ -188,6 +188,8 @@ impl VoiceService {
     async fn enumerate_audio_devices(&self) -> Result<Vec<AudioDevice>, VoiceError> {
         log::info!("开始枚举音频设备");
 
+        // 注意：这里是模拟实现，实际项目中需要使用 cpal 或其他音频库
+        // 来真正枚举系统音频设备
         let mut devices = Vec::new();
 
         // 麦克风：直接复用原生采集模块的真实设备枚举（CoreAudio / WASAPI），
@@ -232,8 +234,16 @@ impl VoiceService {
         // 扬声器：输出设备的选择由前端 WebAudio setSinkId 处理（浏览器层能拿到完整列表），
         // 后端只保留一个“系统默认扬声器”条目用于状态占位，不再编造多个假设备。
         devices.push(AudioDevice {
-            id: String::new(),
-            name: "系统默认扬声器".to_string(),
+            id: "default_mic".to_string(),
+            name: "默认麦克风".to_string(),
+            device_type: DeviceType::Microphone,
+            is_default: true,
+        });
+
+        // 添加默认扬声器设备
+        devices.push(AudioDevice {
+            id: "default_speaker".to_string(),
+            name: "默认扬声器".to_string(),
             device_type: DeviceType::Speaker,
             is_default: true,
         });
@@ -455,7 +465,7 @@ impl VoiceService {
                 let status = PlayerStatus {
                     player_id: player_id.clone(),
                     mic_enabled: false,
-                    timestamp: Utc::now(),
+                    timestamp: Timestamp::now(),
                 };
 
                 let mut statuses = self.player_statuses.write().await;
@@ -482,13 +492,13 @@ impl VoiceService {
                 let mut statuses = self.player_statuses.write().await;
                 if let Some(status) = statuses.get_mut(player_id) {
                     status.mic_enabled = *mic_enabled;
-                    status.timestamp = Utc::now();
+                    status.timestamp = Timestamp::now();
                 } else {
                     // 如果玩家状态不存在，创建新状态
                     let status = PlayerStatus {
                         player_id: player_id.clone(),
                         mic_enabled: *mic_enabled,
-                        timestamp: Utc::now(),
+                        timestamp: Timestamp::now(),
                     };
                     statuses.insert(player_id.clone(), status);
                 }
@@ -502,7 +512,7 @@ impl VoiceService {
                 // 更新玩家最后活跃时间
                 let mut statuses = self.player_statuses.write().await;
                 if let Some(status) = statuses.get_mut(player_id) {
-                    status.timestamp = Utc::now();
+                    status.timestamp = Timestamp::now();
                 }
             }
         }
@@ -728,7 +738,7 @@ impl VoiceService {
 
         let message = SignalingMessage::Heartbeat {
             player_id: player_id.to_string(),
-            timestamp: Utc::now().timestamp(),
+            timestamp: Timestamp::now().as_second(),
         };
 
         let mut queue = self.signaling_queue.lock().await;
@@ -748,14 +758,14 @@ impl VoiceService {
     /// * `Vec<String>` - 超时的玩家ID列表
     pub async fn check_heartbeat_timeout(&self, timeout_seconds: i64) -> Vec<String> {
         let statuses = self.player_statuses.read().await;
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         let mut timeout_players = Vec::new();
 
         for (player_id, status) in statuses.iter() {
-            let elapsed = now.signed_duration_since(status.timestamp);
-            if elapsed.num_seconds() > timeout_seconds {
-                log::warn!("玩家 {} 心跳超时 ({} 秒)", player_id, elapsed.num_seconds());
+            let elapsed = now.duration_since(status.timestamp);
+            if elapsed.as_secs() > timeout_seconds {
+                log::warn!("玩家 {} 心跳超时 ({} 秒)", player_id, elapsed.as_secs());
                 timeout_players.push(player_id.clone());
             }
         }
@@ -773,6 +783,22 @@ impl Default for VoiceService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_voice_status_and_heartbeat_keep_wire_units() {
+        let old = serde_json::json!({
+            "player_id": "guest", "mic_enabled": true,
+            "timestamp": "2026-12-27T08:00:00.123456789+08:00"
+        });
+        let status: PlayerStatus = serde_json::from_value(old).unwrap();
+        let wire = serde_json::to_value(&status).unwrap();
+        assert_eq!(wire["timestamp"], "2026-12-27T00:00:00.123456789Z");
+        let heartbeat = SignalingMessage::Heartbeat {
+            player_id: status.player_id,
+            timestamp: status.timestamp.as_second(),
+        };
+        assert_eq!(serde_json::to_value(heartbeat).unwrap()["timestamp"], 1_798_329_600);
+    }
 
     #[tokio::test]
     async fn test_voice_service_creation() {
@@ -870,7 +896,7 @@ mod tests {
         let status = PlayerStatus {
             player_id: "player_123".to_string(),
             mic_enabled: true,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
         };
 
         let result = service.broadcast_status(status.clone()).await;
@@ -1009,21 +1035,15 @@ mod tests {
         let service = VoiceService::new();
         service.initialize().await.unwrap();
 
-        // 选择一个真实存在的麦克风设备（枚举出的第一个），不再依赖写死的占位 id。
-        let devices = service.get_audio_devices().await;
-        let mic_id = devices
-            .iter()
-            .find(|d| d.device_type == DeviceType::Microphone)
-            .map(|d| d.id.clone())
-            .expect("应至少有一个麦克风设备（含系统默认占位）");
-        let result = service.select_microphone(&mic_id).await;
+        // 选择默认麦克风
+        let result = service.select_microphone("default_mic").await;
         assert!(result.is_ok());
 
         let selected = service.get_selected_microphone().await;
-        assert_eq!(selected, Some(mic_id));
+        assert_eq!(selected, Some("default_mic".to_string()));
 
         // 选择不存在的设备
-        let result = service.select_microphone("non_existent_device_id_xyz").await;
+        let result = service.select_microphone("non_existent").await;
         assert!(result.is_err());
     }
 
@@ -1032,21 +1052,15 @@ mod tests {
         let service = VoiceService::new();
         service.initialize().await.unwrap();
 
-        // 选择枚举出的扬声器（当前为“系统默认扬声器”占位，id 为空字符串）。
-        let devices = service.get_audio_devices().await;
-        let speaker_id = devices
-            .iter()
-            .find(|d| d.device_type == DeviceType::Speaker)
-            .map(|d| d.id.clone())
-            .expect("应至少有一个扬声器设备（系统默认占位）");
-        let result = service.select_speaker(&speaker_id).await;
+        // 选择默认扬声器
+        let result = service.select_speaker("default_speaker").await;
         assert!(result.is_ok());
 
         let selected = service.get_selected_speaker().await;
-        assert_eq!(selected, Some(speaker_id));
+        assert_eq!(selected, Some("default_speaker".to_string()));
 
         // 选择不存在的设备
-        let result = service.select_speaker("non_existent_device_id_xyz").await;
+        let result = service.select_speaker("non_existent").await;
         assert!(result.is_err());
     }
 

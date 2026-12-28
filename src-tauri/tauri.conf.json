@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MCTier",
-  "version": "3.10.0",
+  "version": "3.11.0",
   "identifier": "com.mctier.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -119,8 +119,7 @@
         ]
       }
     },
-    "withGlobalTauri": false,
-    "macOSPrivateApi": true
+    "withGlobalTauri": false
   },
   "plugins": {
     "shell": {
@@ -134,7 +133,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "dmg", "deb", "appimage"],
+    "targets": ["nsis"],
     "icon": [
       "icons/32x32.png",
       "icons/64x64.png",
@@ -157,12 +156,6 @@
       },
       "allowDowngrades": false,
       "wix": null
-    },
-    "macOS": {
-      "minimumSystemVersion": "11.0",
-      "signingIdentity": null,
-      "providerShortName": null,
-      "entitlements": null
     },
     "linux": {
       "deb": {
@@ -188,9 +181,7 @@
       "../LICENSE": "licenses/LICENSE",
       "../THIRD_PARTY_NOTICES.md": "licenses/THIRD_PARTY_NOTICES.md",
       "../licenses/*": "licenses/",
-      "../patches/easytier-2.6.0-mctier-android.patch": "licenses/patches/easytier-2.6.0-mctier-android.patch",
-      "../shared/builtin-emoji/builtin-v3.pack.gz": "builtin-emoji/builtin-v3.pack.gz",
-      "resources/binaries/macos": "binaries/macos"
+      "../shared/builtin-emoji/builtin-v3.pack.gz": "builtin-emoji/builtin-v3.pack.gz"
     },
     "copyright": "Copyright © 2024-2026 QingYun Studio_PengMingHang (MCTier Team)",
     "category": "Game",

@@ -54,14 +54,6 @@ src-tauri/WixTools
 # 与 Windows 二进制同理：第三方产物、体积大，构建前用
 # MCTier-Linux/scripts/fetch-binaries.sh 获取并校验 SHA-256。
 src-tauri/resources/binaries/linux/
-# macOS EasyTier binaries are reproducible third-party build outputs; keep only
-# the architecture directories and .gitkeep files in the repository.
-src-tauri/resources/binaries/macos/*/easytier-core
-src-tauri/resources/binaries/macos/*/easytier-cli
-src-tauri/resources/binaries/macos/*/target/
-MCTier-macOS/build-logs/
-MCTier-macOS/*.log
-MCTier-macOS/*.dmg
 
 # Config directories
 config_mctier-*
@@ -135,26 +127,6 @@ __pycache__/
 *.jks
 *.keystore
 build-paths.local.json
-
-# Local credentials and machine-specific configuration. Never commit these.
-.envrc
-.mise.local.toml
-*.secret
-*.secrets
-*.credentials
-*.credential
-*credentials*.json
-*secrets*.json
-*apikey*.json
-*api-key*.json
-*token*.json
-*private-key*.json
-
-# macOS local release outputs and logs.
-MCTier-macOS/build-logs/
-MCTier-macOS/**/*.dmg
-MCTier-macOS/**/*.app/
-
 signing.local.json
 /public/pdfjs/
 
@@ -181,4 +153,4 @@ signing.local.json
 !/.github/workflows/ci.yml
 !/.github/workflows/build.yml
 # macOS Finder 拖拽 dmg 到脚本目录时产生的元数据文件（无扩展名）
-MCTier-macOS/dmg
+MCTier-MacOS/dmg

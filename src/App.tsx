@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ConfigProvider, theme, App as AntdApp, Button, Modal, message } from 'antd';
+import { ConfigProvider, theme, App as AntdApp, Button, Modal } from 'antd';
 import { FeedbackHost } from './components/FeedbackHost/FeedbackHost';
 import zhCN from 'antd/locale/zh_CN';
 import enUS from 'antd/locale/en_US';
@@ -41,10 +41,8 @@ import {
   type ThemePreference,
 } from './theme/themePreference';
 import { isSafeResourceId, sanitizeUntrustedText } from './security/trustBoundary';
-import { useWindowLayout } from './hooks';
-import { applyWindowLayout, currentWindowLayout } from './utils/windowLayout';
-import { isMacOSPlatform } from './utils/platform';
 import './App.css';
+import { isMacOSPlatform } from './utils/platform';
 import { syncBuiltinEmojiItems } from './services/emoji/emojiLibrary';
 import { NativeCapturePicker } from './components/NativeCapture/NativeCapture';
 import { ScreenRecordingExitHandler } from './components/RoomTools/ScreenRecording';
@@ -53,16 +51,7 @@ import { QuarkStartupPrompt } from './components/QuarkSupport/QuarkStartupPrompt
 import { DesktopComplianceGate } from './components/ComplianceGate/ComplianceGate';
 import './components/ComplianceGate/ComplianceGate.css';
 
-// 模块加载时同步写入形态标记，避免首帧缺少 macOS 安全区/内边距导致的布局跳动：
-// data-platform 由这里判定，data-layout 先按当前窗口宽度落一个初值，
-// 之后由 useWindowLayout 跟随窗口缩放实时更新。
-if (typeof document !== 'undefined' && typeof navigator !== 'undefined') {
-  document.documentElement.dataset.platform = isMacOSPlatform ? 'macos' : 'other';
-  applyWindowLayout(currentWindowLayout());
-}
-
 function App() {
-  useWindowLayout();
   const search = window.location.search;
   if (search.includes('danmaku=true')) return <DanmakuOverlay />;
   if (search.includes('gamehud=true')) return <GameHudOverlay />;
@@ -364,50 +353,6 @@ function MainWindowApp() {
     };
   }, []);
 
-  // macOS 应用菜单栏事件：后端把菜单点击转成 Tauri 事件，这里再转成 window
-  // 事件交给 MainWindow 打开对应浮层；配置变更（菜单里勾选）则刷新前端配置。
-  useEffect(() => {
-    const unlisteners: Array<() => void> = [];
-    const setup = async () => {
-      unlisteners.push(
-        await listen('menu-open-settings', () => {
-          window.dispatchEvent(new CustomEvent('mctier-menu-settings'));
-        })
-      );
-      unlisteners.push(
-        await listen('menu-open-about', () => {
-          window.dispatchEvent(new CustomEvent('mctier-menu-about'));
-        })
-      );
-      unlisteners.push(
-        await listen('menu-config-changed', async () => {
-          try {
-            const userConfig = await invoke<UserConfig>('get_config');
-            useAppStore.getState().updateConfig(userConfig);
-          } catch (error) {
-            console.warn('菜单变更后刷新配置失败:', error);
-          }
-        })
-      );
-    };
-    void setup();
-    return () => {
-      unlisteners.forEach((off) => off());
-    };
-  }, []);
-
-  // macOS Dock 角标：按未读会话数更新 Dock 图标角标，隐藏到菜单栏时也能看到新消息。
-  // 其它平台的命令是空操作，这里按平台跳过以免无谓的 IPC。
-  const unreadConversationCount = useAppStore(
-    (state) => Object.keys(state.unreadChatMessages).length
-  );
-  useEffect(() => {
-    if (!isMacOSPlatform) return;
-    void invoke('set_dock_badge', { count: unreadConversationCount }).catch((error) => {
-      console.warn('更新 Dock 角标失败:', error);
-    });
-  }, [unreadConversationCount]);
-
   // 全局禁用右键菜单
   useEffect(() => {
     const handleContextMenu = (e: MouseEvent) => {
@@ -489,12 +434,9 @@ function MainWindowApp() {
         // 初始化状态管理（同步）
         initializeStore();
 
-        // macOS 的原生交通灯/系统窗口事件由 Rust/Tauri 统一处理，避免 React
-        // 再注册一个 close handler 与原生 CloseRequested 竞态。
-        const isMacOS = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
-        const unlistenClose = isMacOS
-          ? () => {}
-          : await getCurrentWindow().onCloseRequested(async () => {
+        // 监听窗口关闭事件
+        const appWindow = getCurrentWindow();
+        const unlistenClose = await appWindow.onCloseRequested(async () => {
           try {
             const settings = await invoke<{ closeToTray?: boolean }>('get_settings');
             if (settings.closeToTray) {
@@ -724,13 +666,15 @@ function MainWindowApp() {
             }
           });
           webrtcClient.onPlayerJoined(
-            (playerId, playerName, virtualIp, virtualDomain, useDomain) => {
+            (playerId, playerName, virtualIp, virtualDomain, useDomain, sessionGeneration) => {
+              if (!lobbySessionCoordinator.isCurrent(sessionTicket)) return;
               console.log(
                 `WebRTC: 玩家加入 - ${playerName} (${playerId}), 虚拟IP: ${virtualIp || '未知'}, 虚拟域名: ${virtualDomain || '未设置'}, 使用域名: ${useDomain || false}`
               );
               addPlayer({
                 id: playerId,
                 name: playerName,
+                sessionGeneration,
                 virtualIp: virtualIp,
                 virtualDomain: virtualDomain,
                 useDomain: useDomain,
@@ -738,6 +682,14 @@ function MainWindowApp() {
                 isMuted: false,
                 joinedAt: new Date().toISOString(),
               });
+            },
+            (playerId, profile) => {
+              if (!lobbySessionCoordinator.isCurrent(sessionTicket)) return;
+              const current = useAppStore.getState().getPlayerById(playerId);
+              if (current && (current.virtualIp !== profile.virtualIp || current.sessionGeneration !== profile.sessionGeneration ||
+                current.name !== profile.name || current.virtualDomain !== profile.virtualDomain || current.useDomain !== profile.useDomain)) {
+                updatePlayerStatus(playerId, profile);
+              }
             }
           );
 
@@ -1004,16 +956,10 @@ function MainWindowApp() {
             footer={
               <div className="microphone-permission-actions">
                 <Button onClick={() => void invoke('open_microphone_privacy_settings')}>
-                  {tl(
-                    navigator.platform.includes('Mac') ? '打开 macOS 麦克风设置' : '打开 Windows 麦克风设置',
-                    navigator.platform.includes('Mac') ? 'Open macOS Microphone Settings' : 'Open Windows microphone settings'
-                  )}
+                  {tl('打开系统麦克风设置', isMacOSPlatform ? 'Open macOS microphone settings' : 'Open Windows microphone settings')}
                 </Button>
                 <Button type="primary" onClick={() => setShowMicrophonePermissionHelp(false)}>
-                  {tl(
-                    navigator.platform.includes('Mac') ? '我已授权，关闭' : '知道了',
-                    navigator.platform.includes('Mac') ? "I've granted — close" : 'Got it'
-                  )}
+                  {tl('知道了', 'Got it')}
                 </Button>
               </div>
             }
@@ -1021,24 +967,15 @@ function MainWindowApp() {
             width={460}
           >
             <p>
-              {navigator.platform.includes('Mac')
-                ? tl(
-                    '请在系统设置 > 隐私与安全性 > 麦克风中允许 MCTier，然后返回应用重试。macOS 权限由系统管理，应用不会删除系统 WebView 数据。',
-                    'Allow MCTier under System Settings > Privacy & Security > Microphone, then return and retry. macOS manages this permission and the app will not delete system WebView data.'
-                  )
-                : tl(
-                    '请检查麦克风是否连接、是否被其它程序独占，以及 Windows 是否允许桌面应用访问麦克风。修复后重新点击开麦或录音即可，无需重置软件。',
-                    'Check that your microphone is connected, is not exclusively used by another app, and Windows allows desktop apps to access it. Then try the microphone or recording again; no app reset is needed.'
-                  )}
+              {tl(
+                isMacOSPlatform
+                  ? '请检查麦克风是否连接、是否被其它程序独占，以及 macOS 是否允许 MCTier 访问麦克风。修复后重新点击开麦或录音即可，无需重置软件。'
+                  : '请检查麦克风是否连接、是否被其它程序独占，以及 Windows 是否允许桌面应用访问麦克风。修复后重新点击开麦或录音即可，无需重置软件。',
+                isMacOSPlatform
+                  ? 'Check that your microphone is connected, is not exclusively used by another app, and macOS allows MCTier to access the microphone. Then try the microphone or recording again; no app reset is needed.'
+                  : 'Check that your microphone is connected, is not exclusively used by another app, and Windows allows desktop apps to access it. Then try the microphone or recording again; no app reset is needed.'
+              )}
             </p>
-            {navigator.platform.includes('Mac') && (
-              <p style={{ opacity: 0.68, marginBottom: 0 }}>
-                {tl(
-                  '更改权限后可能需要重新启动应用或再次发起语音请求。',
-                  'After changing the permission, restart the app or retry the voice request.'
-                )}
-              </p>
-            )}
           </Modal>
         </AntdApp>
       </ConfigProvider>
