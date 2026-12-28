@@ -91,7 +91,7 @@ internal fun RemoteControlControllerView(repository: MctierRepository, peerName:
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (controller != null) {
-                    ScreenRenderSurface(controller.eglBase.eglBaseContext, track, { frame = it }, Modifier.fillMaxSize(), touch)
+                    ScreenRenderSurface(controller.eglBase, track, { frame = it }, Modifier.fillMaxSize(), touch)
                 }
                 if (frame == null) {
                     Text(L("等待对方接受并共享屏幕…", "Waiting for the other side to accept and share..."), color = Color.White.copy(alpha = 0.8f))

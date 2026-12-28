@@ -4469,7 +4469,7 @@ private fun ScreenTab(state: MctierUiState, repository: MctierRepository) {
 private fun ScreenViewer(state: MctierUiState, repository: MctierRepository, shareId: String) {
     val controller = repository.screenController
     val share = state.screenShares.firstOrNull { it.id == shareId }
-    var remoteTrack by remember(shareId) { mutableStateOf<VideoTrack?>(null) }
+    var remoteTrack by remember(shareId, controller) { mutableStateOf<VideoTrack?>(null) }
     var fullscreen by remember(shareId) { mutableStateOf(false) }
     var frame by remember(shareId, remoteTrack) { mutableStateOf<ScreenSize?>(null) }
     DisposableEffect(shareId, controller) {
@@ -4497,7 +4497,7 @@ private fun ScreenViewer(state: MctierUiState, repository: MctierRepository, sha
                 contentAlignment = Alignment.Center,
             ) {
                 if (!fullscreen) ScreenRenderSurface(
-                    controller.eglBase.eglBaseContext, remoteTrack, { frame = it }, Modifier.fillMaxSize(),
+                    controller.eglBase, remoteTrack, { frame = it }, Modifier.fillMaxSize(),
                 )
                 if (frame == null) {
                     // 采集“单个应用”时，被采集的应用退到后台后系统就不再投帧（Android 14+ 的
@@ -4556,7 +4556,7 @@ private fun ScreenViewer(state: MctierUiState, repository: MctierRepository, sha
         ) {
             ImmersiveScreen(frame, (LocalView.current.parent as? DialogWindowProvider)?.window)
             Box(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
-                ScreenRenderSurface(controller.eglBase.eglBaseContext, remoteTrack, { frame = it }, Modifier.fillMaxSize())
+                ScreenRenderSurface(controller.eglBase, remoteTrack, { frame = it }, Modifier.fillMaxSize())
                 Box(Modifier.matchParentSize().padding(8.dp)) {
                     ScreenBubble(Icons.Rounded.FullscreenExit, L("退出全屏", "Exit fullscreen"), onClick = { fullscreen = false })
                 }

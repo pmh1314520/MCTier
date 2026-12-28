@@ -87,14 +87,16 @@ internal fun ImmersiveScreen(frame: ScreenSize?, window: Window? = LocalActivity
  */
 @Composable
 internal fun ScreenRenderSurface(
-    egl: EglBase.Context,
+    eglBase: EglBase,
     track: VideoTrack?,
     onFrameSize: (ScreenSize) -> Unit,
     modifier: Modifier = Modifier,
     touch: Modifier? = null,
 ) {
     if (track == null) return
-    key(egl, track) {
+    // WebRTC wraps the same native context in a new object on every getter call.
+    // Keying on that wrapper discards the last frame on unrelated UI updates.
+    key(eglBase, track) {
         var frame by remember { mutableStateOf<ScreenSize?>(null) }
         val reportSize by rememberUpdatedState(onFrameSize)
         val main = remember { Handler(Looper.getMainLooper()) }
@@ -103,7 +105,7 @@ internal fun ScreenRenderSurface(
             AndroidView(
                 factory = { context ->
                     SurfaceView(context).apply {
-                        renderer.init(egl, object : RendererCommon.RendererEvents {
+                        renderer.init(eglBase.eglBaseContext, object : RendererCommon.RendererEvents {
                             override fun onFirstFrameRendered() = Unit
                             override fun onFrameResolutionChanged(w: Int, h: Int, rotation: Int) {
                                 val next = ScreenSize(w, h).rotated(rotation)

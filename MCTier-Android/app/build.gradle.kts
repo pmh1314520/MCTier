@@ -21,7 +21,7 @@ android {
         testInstrumentationRunner = "top.pmh13.mctier.PeerUiInstrumentation"
         minSdk = 26
         targetSdk = 36
-        versionCode = 122
+        versionCode = 123
         versionName = "3.11.0-android"
         ndk {
             // The bundled LocalVQE engine is currently built for the primary
