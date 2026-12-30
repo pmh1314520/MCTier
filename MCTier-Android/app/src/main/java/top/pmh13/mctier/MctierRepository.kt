@@ -315,7 +315,7 @@ class MctierRepository(private val context: Context) {
      * 回到前台或离开大厅时移除。
      */
     private fun updateMicKeepAlive() {
-        val active = !appForeground && _state.value.state == AppConnectionState.InLobby
+        val active = !appForeground && _state.value.state == AppConnectionState.InLobby && rtcController.micEnabled.value
         runCatching {
             if (active) top.pmh13.mctier.ui.MicKeepAliveOverlay.show(appContext)
             else top.pmh13.mctier.ui.MicKeepAliveOverlay.hide()
@@ -737,15 +737,9 @@ class MctierRepository(private val context: Context) {
                                 }
                             }
                             rtcController.initialize(identityId) { signalingClient.send(it) }
-                            // 仅在确实持有 RECORD_AUDIO 时启动麦克风前台服务。用户拒绝权限后仍可先加入大厅，
-                            // 稍后通过大厅里的“重新申请麦克风权限”入口恢复语音。
-                            if (androidx.core.content.ContextCompat.checkSelfPermission(
-                                    appContext,
-                                    android.Manifest.permission.RECORD_AUDIO,
-                                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                            ) {
-                                top.pmh13.mctier.service.VoiceForegroundService.start(appContext)
-                            }
+                            // 【麦克风按需占用】不再进大厅自动启动麦克风前台服务（修复隐私指示灯常亮），
+                            // 改为用户开麦时按需启动、闭麦时立即释放。拒绝权限后仍可先加入大厅，
+                            // 稍后通过大厅里的"重新申请麦克风权限"入口恢复语音。
                             // 聊天签名公钥必须在注册时就带上：信令会把它绑定到本连接的 playerId
                             // 再分发给其他成员，成员因此无法替他人发布公钥。
                             val chatPublicKey = chatClient?.ensureSigningKey()
@@ -888,7 +882,57 @@ class MctierRepository(private val context: Context) {
         if (isMutedByLobbyHost(st.playerId, st.hostId, st.mutedPlayers) && !st.micEnabled) {
             return
         }
-        rtcController.setMicEnabled(!st.micEnabled)
+        if (st.micEnabled) {
+            // ==========【麦克风按需占用】闭麦时完全释放麦克风==========
+            rtcController.setMicEnabled(false)
+            runCatching { top.pmh13.mctier.service.VoiceForegroundService.stop(appContext) }
+            updateMicKeepAlive()
+        } else {
+            // 开麦前检测：麦克风是否被其他应用占用
+            if (isMicrophoneOccupiedByOthers()) {
+                // 安全兜底：若 UI 层已启动前台服务，这里立即停止
+                runCatching { top.pmh13.mctier.service.VoiceForegroundService.stop(appContext) }
+                // 麦克风被占用：弹小字提醒，保持 UI 闭麦状态
+                runCatching {
+                    android.widget.Toast.makeText(
+                        appContext,
+                        L("麦克风正被其他应用占用，请关闭占用麦克风的应用后重试", "Microphone is in use by another app. Close it and try again"),
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+                return
+            }
+            // 麦克风可用：按需占用——启动前台服务并开麦
+            runCatching { top.pmh13.mctier.service.VoiceForegroundService.start(appContext) }
+            rtcController.setMicEnabled(true)
+            updateMicKeepAlive()
+        }
+    }
+
+    /** 【麦克风按需占用】被房主禁言 / 强制关麦时，与用户主动闭麦走同一套释放逻辑，
+     *  避免只调 setMicEnabled(false) 导致前台服务通知与保活悬浮窗残留。 */
+    private fun releaseMicAfterForcedMute() {
+        rtcController.setMicEnabled(false)
+        runCatching { top.pmh13.mctier.service.VoiceForegroundService.stop(appContext) }
+        updateMicKeepAlive()
+    }
+
+    /**
+     * 【麦克风按需占用】检测麦克风是否被其他应用占用。
+     * 通过 AudioManager.getActiveRecordingConfigurations() 判断是否有其他应用正在录音。
+     */
+    private fun isMicrophoneOccupiedByOthers(): Boolean {
+        // getActiveRecordingConfigurations 需要 API 24+
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) return false
+        return runCatching {
+            val am = appContext.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            // 注意：AudioRecordingConfiguration 的 clientUid/clientPackageName 是系统隐藏接口
+            // （需要 MODIFY_AUDIO_ROUTING 系统权限），普通应用拿不到，无法按 uid 过滤。
+            // 但开麦这一刻本应用自身必然不持有活动录音（闭麦时 ADM 已 stopRecording，
+            // 语音消息/试听等场景与开麦按钮无法同时操作），因此：
+            // 「活动录音配置列表非空」== 有其他应用正在占用麦克风。
+            am.activeRecordingConfigurations.isNotEmpty()
+        }.getOrDefault(false)
     }
 
     // ==================== 房主管理 ====================
@@ -2061,7 +2105,7 @@ class MctierRepository(private val context: Context) {
                 }
                 val registeredState = _state.value
                 if (isMutedByLobbyHost(registeredState.playerId, registeredState.hostId, registeredState.mutedPlayers)) {
-                    rtcController.setMicEnabled(false)
+                    releaseMicAfterForcedMute()
                 }
                 // Install the authenticated HTTP session for every member
                 // immediately. Non-hosts previously waited for players-list,
@@ -2273,7 +2317,7 @@ class MctierRepository(private val context: Context) {
                 }
                 // 自己被禁言：强制关麦
                 if (id == _state.value.playerId && muted) {
-                    rtcController.setMicEnabled(false)
+                    releaseMicAfterForcedMute()
                 }
             }
             "kicked" -> {

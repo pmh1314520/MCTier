@@ -1160,7 +1160,6 @@ private fun LobbyScreen(state: MctierUiState, repository: MctierRepository) {
     ) { granted ->
         if (granted) {
             showMicPermissionHelp = false
-            top.pmh13.mctier.service.VoiceForegroundService.start(ctx)
             repository.toggleMic()
             android.widget.Toast.makeText(ctx, L("麦克风权限已授予，语音已开启", "Microphone permission granted; voice is on"), android.widget.Toast.LENGTH_SHORT).show()
         } else {
@@ -1177,7 +1176,6 @@ private fun LobbyScreen(state: MctierUiState, repository: MctierRepository) {
                 android.Manifest.permission.RECORD_AUDIO,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
             if (granted) {
-                top.pmh13.mctier.service.VoiceForegroundService.start(ctx)
                 repository.toggleMic()
             } else {
                 micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
@@ -1207,7 +1205,6 @@ private fun LobbyScreen(state: MctierUiState, repository: MctierRepository) {
                     ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                     if (granted) {
                         showMicPermissionHelp = false
-                        top.pmh13.mctier.service.VoiceForegroundService.start(ctx)
                         if (!state.micEnabled) repository.toggleMic()
                         android.widget.Toast.makeText(ctx, L("已检测到麦克风权限，语音已开启", "Microphone permission detected; voice is on"), android.widget.Toast.LENGTH_SHORT).show()
                     } else {
