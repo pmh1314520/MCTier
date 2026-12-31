@@ -44,6 +44,7 @@ class WebRTCResponder:
         self._my_id = my_id          # 本端 clientId
         self._pcs: dict = {}         # peer_id -> RTCPeerConnection
         self._pending_ice: dict = {} # peer_id -> [cand_dict, ...]
+        self._health_tasks: dict = {}  # peer_id -> set[asyncio.Task]（泄漏修复：跟踪健康包任务）
 
     # ---- 入口：信令循环调用 ----
 
@@ -70,13 +71,18 @@ class WebRTCResponder:
                 async def _health_loop():
                     while True:
                         try:
+                            # 泄漏修复：通道已关闭则退出，防止 while True 死循环持有整条 WebRTC 栈
+                            if ch.readyState != "open":
+                                break
                             counter["n"] += 1
                             ch.send('{"v":1,"packets":%d}' % counter["n"])
                         except Exception:
                             break
                         await _aio.sleep(2)
                 try:
-                    _aio.get_event_loop().create_task(_health_loop())
+                    t = _aio.get_event_loop().create_task(_health_loop())
+                    self._health_tasks.setdefault(peer_id, set()).add(t)
+                    t.add_done_callback(self._health_tasks.get(peer_id, set()).discard)
                 except Exception:
                     pass
             elif ch.label == "status":
@@ -148,6 +154,9 @@ class WebRTCResponder:
             log.debug("addIceCandidate 异常: %s", exc)
 
     async def _close_peer(self, peer_id: str):
+        # 泄漏修复：先杀健康包任务，断开引用链（task→闭包→ch→transport→pc 对象图）
+        for t in list(self._health_tasks.pop(peer_id, set())):
+            t.cancel()
         pc = self._pcs.pop(peer_id, None)
         self._pending_ice.pop(peer_id, None)
         if pc:
