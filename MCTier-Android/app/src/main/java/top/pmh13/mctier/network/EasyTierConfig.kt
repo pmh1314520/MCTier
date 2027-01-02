@@ -65,6 +65,13 @@ internal fun buildEasyTierConfig(
     sb.append("latency_first = ").append(latencyFirst).append("\n")
     sb.append("mtu = ").append(mtu).append("\n")
     sb.append("multi_thread = ").append(multiThread).append("\n")
+    // 【IPv6 组网修复】multi_thread_count=2 与桌面端基准参数 1:1 对齐
+    sb.append("multi_thread_count = 2\n")
+    // 【IPv6 组网修复】default_protocol=udp 与桌面端基准参数 1:1 对齐
+    sb.append("default_protocol = \"udp\"\n")
+    // 【IPv6 组网修复】enable_ipv6 让 EasyTier 核心支持 IPv6 隧道端点连接
+    // （从 libeasytier_ffi.so 提取确认 FlagsInConfig 含此字段）
+    sb.append("enable_ipv6 = true\n")
     sb.append("enable_udp_fec = ").append(enableUdpFec).append("\n")
     sb.append("disable_upnp = ").append(!allowUpnp).append("\n")
     if (compressionZstd) sb.append("data_compress_algo = \"Zstd\"\n")

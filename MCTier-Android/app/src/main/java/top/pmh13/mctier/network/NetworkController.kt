@@ -95,7 +95,10 @@ class NetworkController(private val context: Context) {
         }
         currentInstanceName = instanceName
         Log.i(TAG, "EasyTier instance started; starting VPN route=${lobbyRoute(lobbyName)}")
-        startVpnService(instanceName, "$virtualIp/24", lobbyRoute(lobbyName), useDomain)
+        // 【出口节点修复】收集全部需要进隧道的路由：虚拟网段 + 用户代理网段
+        val vpnRoutes = mutableListOf(lobbyRoute(lobbyName))
+        vpnRoutes.addAll(proxyCidrs.map { it.trim() }.filter { it.isNotBlank() })
+        startVpnService(instanceName, "$virtualIp/24", vpnRoutes, useDomain, exitNodes.isNotEmpty(), peerHostOf(normalizedNode))
         delay(900)
 
         val reportedIp = waitForVirtualIp(instanceName)
@@ -137,12 +140,21 @@ class NetworkController(private val context: Context) {
         return null
     }
 
-    private fun startVpnService(instanceName: String, virtualIp: String, route: String, magicDns: Boolean) {
+    private fun startVpnService(
+        instanceName: String,
+        virtualIp: String,
+        routes: List<String>,
+        magicDns: Boolean,
+        exitMode: Boolean = false,
+        peerHost: String? = null,
+    ) {
         val intent = Intent(context, EasyTierVpnService::class.java).apply {
             putExtra(EasyTierVpnService.EXTRA_INSTANCE, instanceName)
             putExtra(EasyTierVpnService.EXTRA_IPV4, if (virtualIp.contains("/")) virtualIp else "$virtualIp/24")
-            putStringArrayListExtra(EasyTierVpnService.EXTRA_ROUTES, arrayListOf(route))
+            putStringArrayListExtra(EasyTierVpnService.EXTRA_ROUTES, ArrayList(routes))
             putExtra(EasyTierVpnService.EXTRA_MAGIC_DNS, magicDns)
+            putExtra(EasyTierVpnService.EXTRA_EXIT_MODE, exitMode)
+            putExtra(EasyTierVpnService.EXTRA_PEER_HOST, peerHost)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.startForegroundService(intent)
@@ -153,6 +165,12 @@ class NetworkController(private val context: Context) {
 
     // All platforms use the same /24. The VPN and native instance must agree.
     private fun lobbyRoute(lobbyName: String): String = "10.126.126.0/24"
+
+    // 【出口节点修复】从节点 URI 提取主机名（如 tcp://example.com:11010 → example.com），
+    // 传给 VPN 服务做防路由死循环判断（IPv6-only peer 天然绕过纯 IPv4 VPN）。
+    private fun peerHostOf(node: String): String? = runCatching {
+        node.substringAfter("://", "").substringBefore(":").substringBefore("/").takeIf { it.isNotBlank() }
+    }.getOrNull()
 
     private fun extractVirtualIpv4(json: String, instanceName: String): String? =
         EasyTierSnapshot.parse(json, instanceName)?.localIp()

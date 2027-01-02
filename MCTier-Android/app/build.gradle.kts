@@ -73,12 +73,16 @@ android {
         compose = true
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "4.1.2"
-        }
-    }
+    // ======【安卓修复版构建兼容】======
+    // 原始配置：externalNativeBuild { cmake { ... } }（编译 localvqe_jni JNI）
+    // Termux 上没有完整 Android NDK（约 2GB），liblocalvqe_jni.so 已用
+    // aarch64-linux-android-clang++ 预编译就位，直接打包预编译 .so。
+    // externalNativeBuild {
+    //     cmake {
+    //         path = file("src/main/cpp/CMakeLists.txt")
+    //         version = "4.1.2"
+    //     }
+    // }
 }
 
 // LGPL-3.0 要求许可证文本随发行版一同提供，仅在"关于"页放 GitHub 链接不够：
@@ -115,8 +119,23 @@ val prepareBuiltinEmojiAsset by tasks.registering {
     }
 }
 android.sourceSets.getByName("main").assets.srcDir(builtinEmojiAssetDir)
+// ======【安卓修复版构建兼容】======
+// Termux 构建环境下 node/cargo-ndk 不一定可用；资源已由离线脚本预生成，
+// 这里给三个外部工具任务加保险：工具缺失时跳过（StopExecutionException = 优雅跳过），
+// 避免整个 assembleSavedRelease 被一个可选任务卡死。
+val nodeAvailable: Boolean = try {
+    ProcessBuilder("sh", "-c", "command -v node >/dev/null 2>&1").start().waitFor() == 0
+} catch (e: Exception) { false }
+
 val prepareSpeechModel by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir.parentFile)
+    doFirst {
+        val generated = rootProject.projectDir.parentFile.resolve("shared/generated/speech-model/tokens.txt")
+        if (!nodeAvailable || generated.exists()) {
+            logger.lifecycle("prepareSpeechModel: skipped (node=$nodeAvailable, prebuilt=${generated.exists()})")
+            throw org.gradle.api.tasks.StopExecutionException()
+        }
+    }
     commandLine("node", "scripts/prepare-speech-model.mjs")
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/prepare-speech-model.mjs"))
     inputs.file(rootProject.projectDir.parentFile.resolve("shared/speech-model.json"))
@@ -146,6 +165,15 @@ tasks.matching { it.name.contains("LintVital") || it.name.startsWith("lintVital"
 }
 val buildFilePreview by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir.parentFile)
+    doFirst {
+        // 文件预览页：node 不可用或已生成/已有占位页时跳过（功能可选，不影响组网）
+        val previewPage = projectDir.resolve("src/main/assets/file-preview/index.html")
+        val previewDeps = rootProject.projectDir.parentFile.resolve("node_modules/esbuild").exists()
+        if (!nodeAvailable || !previewDeps || previewPage.exists()) {
+            logger.lifecycle("buildFilePreview: skipped (node=$nodeAvailable, deps=$previewDeps, page=${previewPage.exists()})")
+            throw org.gradle.api.tasks.StopExecutionException()
+        }
+    }
     commandLine("node", "scripts/build-file-preview.mjs")
     inputs.dir(rootProject.projectDir.parentFile.resolve("shared/file-preview"))
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/build-file-preview.mjs"))
@@ -156,6 +184,17 @@ val buildFilePreview by tasks.registering(Exec::class) {
 val imageOptimizerJni = layout.buildDirectory.dir("generated/imageOptimizerJni")
 val prepareImageOptimizer by tasks.registering(Exec::class) {
     workingDir(rootProject.projectDir.parentFile)
+    doFirst {
+        // 图片压缩 JNI 需要 cargo-ndk（Rust NDK 工具链），Termux 无法安装；
+        // 该库是可选项，缺失时 App 自动降级，故直接跳过不阻断打包。
+        val cargoNdkOk = try {
+            ProcessBuilder("sh", "-c", "command -v cargo-ndk >/dev/null 2>&1 && command -v cargo >/dev/null 2>&1").start().waitFor() == 0
+        } catch (e: Exception) { false }
+        if (!cargoNdkOk) {
+            logger.lifecycle("prepareImageOptimizer: skipped (cargo-ndk unavailable, optional lib degrades gracefully)")
+            throw org.gradle.api.tasks.StopExecutionException()
+        }
+    }
     environment("ANDROID_HOME", android.sdkDirectory.absolutePath)
     commandLine("node", "scripts/build-image-optimizer.mjs", imageOptimizerJni.get().asFile.absolutePath)
     inputs.dir(rootProject.projectDir.parentFile.resolve("shared/image-optimizer/src"))

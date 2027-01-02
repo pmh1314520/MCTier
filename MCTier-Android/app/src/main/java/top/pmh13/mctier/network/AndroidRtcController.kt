@@ -69,9 +69,11 @@ class AndroidRtcController(private val context: Context) {
     fun suspendLobbyVoice(): () -> Unit {
         val lease = Any()
         voiceRecordingLeases.add(lease)
+        // 录屏占用麦克风时暂停大厅语音：同时关掉录音开关，避免大厅录音抢占录屏的麦克风
         voiceRecordingSuppressed = true
         localAudioTrack?.setEnabled(false)
         audioDeviceModule?.setMicrophoneMute(true)
+        audioDeviceModule?.setAudioRecordEnabled(false)
         return { releaseLobbyVoice(lease) }
     }
 
@@ -81,6 +83,7 @@ class AndroidRtcController(private val context: Context) {
         voiceRecordingSuppressed = voiceRecordingLeases.isNotEmpty()
         localAudioTrack?.setEnabled(_micEnabled.value && !voiceRecordingSuppressed)
         audioDeviceModule?.setMicrophoneMute(!_micEnabled.value || voiceRecordingSuppressed)
+        audioDeviceModule?.setAudioRecordEnabled(_micEnabled.value && !voiceRecordingSuppressed)
     }
     // 通话中途连接抖动后的 ICE 自动重启任务（按 peer 防抖，避免重复重启）
     private val iceRestartJobs = ConcurrentHashMap<String, Job>()
@@ -251,6 +254,9 @@ class AndroidRtcController(private val context: Context) {
                 }
                 .createAudioDeviceModule()
             audioDeviceModule = adm
+            // 初始即闭麦：录音开关直接关死，进大厅后在用户点开麦前 AudioRecord 根本不会创建
+            // （根治：进大厅自动进房 → PeerConnection 连上 → native 强制 startRecording 的占用问题）
+            adm.setAudioRecordEnabled(_micEnabled.value && !voiceRecordingSuppressed)
             preferBuiltInMicrophone()
             factory = PeerConnectionFactory.builder()
                 .setOptions(options)
@@ -276,6 +282,11 @@ class AndroidRtcController(private val context: Context) {
         _micEnabled.value = enabled
         localAudioTrack?.setEnabled(enabled && !voiceRecordingSuppressed)
         audioDeviceModule?.setMicrophoneMute(!enabled || voiceRecordingSuppressed)
+        // 关键修复：闭麦必须同时关掉录音开关（useAudioRecord）。stopRecordingOnMute 只在 mute
+        // 变化那一刻停录，PeerConnection 连上时 native 仍会强制 startRecording 打开 AudioRecord
+        // （隐私指示灯常亮，且开麦检测把自己误判成"被其他应用占用"）。useAudioRecord=false 时
+        // 录音线程根本不会创建 AudioRecord，已创建的会被立即释放；开麦时再按需打开。
+        audioDeviceModule?.setAudioRecordEnabled(enabled && !voiceRecordingSuppressed)
         if (!enabled) RecordingMicrophone.setCallActive(this, false)
         if (enabled) preferBuiltInMicrophone()
         sendSignal?.invoke(SignalingEnvelope(type = "status-update", clientId = localPlayerId, micEnabled = enabled))
@@ -460,6 +471,11 @@ class AndroidRtcController(private val context: Context) {
             },
         )
         if (connection != null) {
+            // 关键修复：PeerConnection 创建/连上时 native 会强制 startRecording 打开 AudioRecord
+            // （隐私指示灯常亮、开麦检测误判"被占用"）。按当前麦克风开关立即压回录音状态：
+            // 闭麦时录音开关直接关死（AudioRecord 根本不创建），开麦时保持开启。
+            audioDeviceModule?.setAudioRecordEnabled(_micEnabled.value && !voiceRecordingSuppressed)
+            audioDeviceModule?.setMicrophoneMute(!_micEnabled.value || voiceRecordingSuppressed)
             localAudioTrack?.let { connection.addTrack(it, listOf("mctier-stream-$localPlayerId")) }
             peerConnections[remotePlayerId] = connection
             peerStartedAt[remotePlayerId] = android.os.SystemClock.elapsedRealtime()
@@ -551,6 +567,7 @@ class AndroidRtcController(private val context: Context) {
         LocalVqePcmProcessor.dispose()
         _micEnabled.value = false
         audioDeviceModule?.setMicrophoneMute(true)
+        audioDeviceModule?.setAudioRecordEnabled(false)
         RecordingMicrophone.setCallActive(this, false)
         globalMuted = false
     }
