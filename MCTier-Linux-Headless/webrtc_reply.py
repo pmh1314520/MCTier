@@ -137,8 +137,10 @@ class WebRTCResponder:
             return
         pc = self._pcs.get(peer_id)
         if pc is None:
-            # offer 尚未到达，先缓存
-            self._pending_ice.setdefault(peer_id, []).append(cand)
+            # offer 尚未到达，先缓存（设上限，防止异常对端只发 ICE 不发 offer 撑爆内存）
+            q = self._pending_ice.setdefault(peer_id, [])
+            if len(q) < 256:
+                q.append(cand)
             return
         await self._add_ice(pc, cand)
 

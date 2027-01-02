@@ -279,6 +279,7 @@ async def signaling_session(args, key, identity_pub: str, client_id: str, state:
                     state["registered"] = True
                     state["ever_connected"] = True  # 已成功进入过大厅
                     state["recovery_started"] = 0.0  # 注册成功重置换址窗口（原项目 connected 时重置）
+                    state["ip_attempt"] = 0  # 注册成功同时重置换址计数（与窗口语义一致）
                     state["stable_since"] = time.monotonic()  # 原项目 websocketStableTimer：稳定 6s 后重连计数归零
                     state.pop("last_error", None)  # 注册成功，重置日志去重标记
                     state.pop("last_exc", None)
@@ -413,10 +414,15 @@ def build_easytier_cmd(args, path: str) -> list:
         args.instance_name = instance_name
     config_dir = getattr(args, "config_dir", None)
     if not config_dir:
-        config_dir = os.path.join(
-            os.path.dirname(os.path.abspath(path)) if os.path.dirname(path) else ".",
-            f"config_{instance_name}",
+        # 建在【脚本自身目录】而非 easytier 二进制目录（二进制常装在系统只读路径
+        # /usr/bin 会 PermissionError）、也非 cwd（systemd 服务 cwd=/ 会污染根目录）。
+        # __file__ 缺失时（如嵌入/测试环境）回退 cwd。
+        script_dir = (
+            os.path.dirname(os.path.abspath(__file__))
+            if "__file__" in globals()
+            else os.getcwd()
         )
+        config_dir = os.path.join(script_dir, f"config_{instance_name}")
         args.config_dir = config_dir
     os.makedirs(config_dir, exist_ok=True)
     cmd = [
@@ -605,6 +611,7 @@ def load_or_create_identity(args):
 
 def run(args) -> int:
     proc = None
+    probe_thread = None  # 聊天探测线程引用，换址重启时回收旧监听器
     # 首选 IP 从不参与重试：未指定 --ipv4 时 attempt=0 用 candidate(lobby, clientId, 0)，
     # 指定时用用户地址；冲突后 attempt+1 走 candidate 换址
     state = {
@@ -645,8 +652,9 @@ def run(args) -> int:
         # 启动聊天探测端口（虚拟IP:14540）：GUI 的"可达/不可达"判定 =
         # TCP connect 聊天端口 14540（800ms 超时），连续 3 轮失败显示"不可达"。
         # 对齐 GUI 的 chat_service.rs（axum 绑定虚拟 IP:14540）。
-        if start_chat_probe is not None and args.ip:
-            start_chat_probe(args.ip)
+        # 注意：--skip-network 不建虚拟网卡，本机无 args.ip，绑定必然失败白等 15s，故跳过。
+        if not args.skip_network and start_chat_probe is not None and args.ip:
+            probe_thread = start_chat_probe(args.ip)
 
         log.info(
             "启动: 模式=%s 大厅=%s 玩家=%s 虚拟IP=%s(%s) 信令=%s 节点=%s 自动重连=%s",
@@ -710,8 +718,11 @@ def run(args) -> int:
                     log.error("换址后组网重启失败，退出")
                     return 1
                 # 换址后为新 IP 重启聊天探测端口（GUI 延迟探测打到新地址）
-                if start_chat_probe is not None:
-                    start_chat_probe(args.ip)
+                # 先回收旧监听器（stop_event），避免旧线程+旧 socket 无限累积
+                if probe_thread is not None and getattr(probe_thread, "stop_event", None):
+                    probe_thread.stop_event.set()
+                if not args.skip_network and start_chat_probe is not None:
+                    probe_thread = start_chat_probe(args.ip)
                 # 冲突路径快速重试：不做退避等待、不计断线重连次数
                 state["attempts"] = 0
                 continue
@@ -825,7 +836,11 @@ def daemonize(log_file) -> None:
     devnull = os.open(os.devnull, os.O_RDWR)
     os.dup2(devnull, 0)
     if log_file:
-        fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        # 日志文件打不开时回退到 /dev/null，避免子进程崩溃（父进程已报"已在后台运行"）
+        try:
+            fd = os.open(log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        except OSError:
+            fd = devnull
     else:
         fd = devnull  # 默认：仅后台运行，不写日志文件到硬盘
     os.dup2(fd, 1)

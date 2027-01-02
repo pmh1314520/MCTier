@@ -36,6 +36,7 @@ def start_chat_probe(ip: str, bind_timeout: float = 15.0) -> threading.Thread:
     探测只需 TCP connect 成功，故 accept 后回一个最小 HTTP 200 即可。
     """
     ip = ip.split("/")[0]  # 去掉 /24 后缀
+    stop_event = threading.Event()  # 停止信号：换址重启时回收旧监听器
 
     def _serve():
         deadline = time.monotonic() + bind_timeout
@@ -59,7 +60,12 @@ def start_chat_probe(ip: str, bind_timeout: float = 15.0) -> threading.Thread:
 
         log.info("聊天探测端口已监听: %s:%d（GUI 延迟探测将据此判定可达）", ip, CHAT_SERVER_PORT)
 
-        while True:
+        # accept 设超时，便于周期性检查 stop_event 及时退出（换址重启时回收）
+        try:
+            srv.settimeout(0.5)
+        except Exception:
+            pass
+        while not stop_event.is_set():
             try:
                 conn, _addr = srv.accept()
                 try:
@@ -72,10 +78,19 @@ def start_chat_probe(ip: str, bind_timeout: float = 15.0) -> threading.Thread:
                     pass
                 finally:
                     conn.close()
+            except socket.timeout:
+                continue  # 周期性唤醒，检查 stop_event
             except Exception as exc:
+                if stop_event.is_set():
+                    break
                 log.debug("chat_probe accept 异常: %s", exc)
                 time.sleep(0.1)
+        try:
+            srv.close()
+        except Exception:
+            pass
 
     t = threading.Thread(target=_serve, daemon=True, name="mctier-chat-probe")
+    t.stop_event = stop_event  # 附加停止接口，供换址重启时回收旧监听器
     t.start()
     return t
